@@ -604,12 +604,12 @@ func TestAddEdgesConcurrencyCap(t *testing.T) {
 	}
 }
 
-// The batch must abandon the rest of its work once one item fails. The calls
-// are held until the first ten have arrived, so the failure lands while the
-// pool is full. A slot only frees when one of the nine healthy calls
-// finishes, and each free slot launches at most one more call before the
-// failure cancels the batch, so no more than 10+9 calls can ever be made.
-// A batch that ran to completion would make 64.
+// The batch must abandon the rest of its work once one item fails. Every
+// healthy call is held, so the scripted failure is the first call to end;
+// it cancels the batch before its own slot frees, and the held calls end
+// only through that cancellation, so no slot ever frees while the batch is
+// live and no more than the first 10 calls can ever be made. A batch that
+// ran to completion would make 64.
 func TestAddEdgesAbandonsTheBatchAfterAFailure(t *testing.T) {
 	const total = 64
 	s := testharness.NewServer(t)
@@ -622,13 +622,9 @@ func TestAddEdgesAbandonsTheBatchAfterAFailure(t *testing.T) {
 	release := s.Hold(addEdgeM)
 	defer release()
 	s.FailNext(addEdgeM, 1, codes.Internal, "boom")
-	done := make(chan error, 1)
-	go func() { done <- c.AddEdges(context.Background(), graphTenant, graphName, edges) }()
-	waitForCalls(t, s, addEdgeM, 10)
-	release()
-	wantCode(t, <-done, codes.Internal)
-	if n := s.CallCount(addEdgeM); n > 2*batchCap-1 {
-		t.Fatalf("%d edges were attempted, the bound is %d", n, 2*batchCap-1)
+	wantCode(t, c.AddEdges(context.Background(), graphTenant, graphName, edges), codes.Internal)
+	if n := s.CallCount(addEdgeM); n > batchCap {
+		t.Fatalf("%d edges were attempted, the bound is %d", n, batchCap)
 	}
 }
 
@@ -650,8 +646,8 @@ func TestAddEdgesStopsAGroupAtItsFirstFailure(t *testing.T) {
 }
 
 // The error returned is the first failure, not the cancellation it caused in
-// the calls still in flight. Calls are held until ten have arrived; the same
-// 10+9 bound as for edges proves the rest of the batch was cancelled.
+// the calls still held in flight; the same bound of 10 as for edges proves
+// the rest of the batch was cancelled.
 func TestPutNodesReturnsTheFirstError(t *testing.T) {
 	s := testharness.NewServer(t)
 	c := plainClient(t, s)
@@ -662,13 +658,9 @@ func TestPutNodesReturnsTheFirstError(t *testing.T) {
 	for i := range nodes {
 		nodes[i] = rociadb.NodeInput{NodeID: fmt.Sprintf("n:%02d", i), Value: i}
 	}
-	done := make(chan error, 1)
-	go func() { done <- c.PutNodes(context.Background(), graphTenant, graphName, nodes) }()
-	waitForCalls(t, s, putNodeM, 10)
-	release()
-	wantCode(t, <-done, codes.PermissionDenied)
-	if n := s.CallCount(putNodeM); n > 2*batchCap-1 {
-		t.Fatalf("%d nodes were attempted, the bound is %d", n, 2*batchCap-1)
+	wantCode(t, c.PutNodes(context.Background(), graphTenant, graphName, nodes), codes.PermissionDenied)
+	if n := s.CallCount(putNodeM); n > batchCap {
+		t.Fatalf("%d nodes were attempted, the bound is %d", n, batchCap)
 	}
 }
 
@@ -867,24 +859,37 @@ func TestNeighborFanOutIsBoundedAndBlamesItsOperation(t *testing.T) {
 }
 
 func TestNeighborNodesFailTheWholePageWhenOneNodeFails(t *testing.T) {
-	s := testharness.NewServer(t)
-	c := plainClient(t, s)
-	seedStar(t, c, 3)
 	// One of the three GetNode calls answers NOT_FOUND, as a neighbour whose
 	// node vanished between the two calls would. The page is decoded as a
 	// unit, so the read fails instead of returning a short page.
-	s.FailNext(getNodeM, 1, codes.NotFound, "gone")
-	page, err := c.NeighborNodesOut(context.Background(), graphTenant, graphName, "hub:1", "member", rociadb.Limit(3), "")
-	if !rociadb.IsNotFound(err) || page != nil {
-		t.Fatalf("page %v, err %v", page, err)
+	//
+	// Each variant gets a server of its own: the fan-out cancels the two
+	// healthy calls once the third fails, and a cancelled call can still
+	// reach the server afterwards and consume a failure scripted for the
+	// next variant.
+	newFailing := func(t *testing.T) *rociadb.Client {
+		s := testharness.NewServer(t)
+		c := plainClient(t, s)
+		seedStar(t, c, 3)
+		s.FailNext(getNodeM, 1, codes.NotFound, "gone")
+		return c
 	}
-	if !strings.Contains(err.Error(), "failed to get neighbor node") {
-		t.Fatalf("the fan-out must name its own operation: %v", err)
-	}
-	s.FailNext(getNodeM, 1, codes.NotFound, "gone")
-	if _, err := c.GetOutgoingNeighborNodes(context.Background(), graphTenant, graphName, "hub:1", "member"); !rociadb.IsNotFound(err) {
-		t.Fatalf("all-pages variant: %v", err)
-	}
+	t.Run("page", func(t *testing.T) {
+		c := newFailing(t)
+		page, err := c.NeighborNodesOut(context.Background(), graphTenant, graphName, "hub:1", "member", rociadb.Limit(3), "")
+		if !rociadb.IsNotFound(err) || page != nil {
+			t.Fatalf("page %v, err %v", page, err)
+		}
+		if !strings.Contains(err.Error(), "failed to get neighbor node") {
+			t.Fatalf("the fan-out must name its own operation: %v", err)
+		}
+	})
+	t.Run("all pages", func(t *testing.T) {
+		c := newFailing(t)
+		if _, err := c.GetOutgoingNeighborNodes(context.Background(), graphTenant, graphName, "hub:1", "member"); !rociadb.IsNotFound(err) {
+			t.Fatalf("all-pages variant: %v", err)
+		}
+	})
 }
 
 func TestListGraphsAndListNodes(t *testing.T) {

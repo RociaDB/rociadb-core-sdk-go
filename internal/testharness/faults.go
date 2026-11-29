@@ -112,8 +112,10 @@ func (s *Server) Delay(method string, d time.Duration) {
 }
 
 // Hold makes every later call of method wait, after its delay and before
-// its scripted failure or handler, until release is called or the caller's
-// context ends. A held call counts as in flight, so a test can wait for
+// its handler, until release is called or the caller's context ends. A call
+// that takes a scripted failure is not held: it fails as soon as its delay
+// is over, so a test can make one call of a batch fail while every other
+// stays in flight. A held call counts as in flight, so a test can wait for
 // [Server.CallCount] to reach n and then assert on [Server.MaxInFlight]
 // without depending on timing. release is idempotent.
 func (s *Server) Hold(method string) (release func()) {
@@ -188,8 +190,8 @@ func (s *Server) EmitNonRFC3339Timestamps() {
 	s.st.faults.nonRFC3339Time = true
 }
 
-// gate applies a call's token requirement, scripted failure and delay, in
-// that order. Nothing is awaited while the lock is held.
+// gate applies a call's token requirement, its delay, and then either its
+// scripted failure or its hold. Nothing is awaited while the lock is held.
 func (st *state) gate(ctx context.Context, method, auth string) error {
 	st.mu.Lock()
 	if st.faults.accepted != nil && !st.faults.accepted[auth] {
@@ -208,15 +210,15 @@ func (st *state) gate(ctx context.Context, method, auth string) error {
 	if err := sleep(ctx, delay); err != nil {
 		return err
 	}
+	if fail != nil {
+		return &rpcError{code: fail.code, msg: fail.msg, reason: fail.reason}
+	}
 	if hold != nil {
 		select {
 		case <-hold:
 		case <-ctx.Done():
 			return status.FromContextError(ctx.Err()).Err()
 		}
-	}
-	if fail != nil {
-		return &rpcError{code: fail.code, msg: fail.msg, reason: fail.reason}
 	}
 	return nil
 }
