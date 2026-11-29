@@ -27,21 +27,37 @@ func TestHostValidation(t *testing.T) {
 		host    string
 		mention string
 	}{
-		{host: "db:50051"},
+		{host: "db:50051", mention: "http:// or https://"},
 		{host: "https://h/path", mention: "/path"},
-		{host: "https://h?q", mention: "q"},
+		{host: "https://h?q", mention: "query"},
 		{host: "https://h?", mention: "query"},
 		{host: "http://127.0.0.1:50051#note", mention: "fragment"},
-		{host: "ftp://h", mention: "ftp"},
-		{host: ""},
-		{host: "http://"},
-		{host: "127.0.0.1:50051"},
+		{host: "ftp://h", mention: "http:// or https://"},
+		{host: "", mention: "no scheme"},
+		{host: "http://", mention: "name a host"},
+		{host: "127.0.0.1:50051", mention: "parse"},
+		{host: "http://alice:hunter2@h:50051", mention: "user information"},
+		{host: "https://s3cr3t-token@h", mention: "user information"},
+		{host: "alice:hunter2@h", mention: "http:// or https://"},
+		{host: "http://h:0", mention: "port"},
+		{host: "http://h:65536", mention: "port"},
+		{host: "http://h:99999999999", mention: "port"},
+		{host: "http://h:abc", mention: "parse"},
 	} {
 		t.Run(tc.host, func(t *testing.T) {
 			_, _, err := parseHost(tc.host)
 			e := wantKind(t, err, KindConfig)
-			if !strings.Contains(e.Error(), tc.mention) {
-				t.Fatalf("error %q does not mention %q", e.Error(), tc.mention)
+			msg := e.Error()
+			if !strings.Contains(msg, tc.mention) {
+				t.Fatalf("error %q does not mention %q", msg, tc.mention)
+			}
+			if tc.host != "" && strings.Contains(msg, tc.host) {
+				t.Fatalf("error %q must not quote the host", msg)
+			}
+			for _, secret := range []string{"hunter2", "s3cr3t-token", "alice"} {
+				if strings.Contains(msg, secret) {
+					t.Fatalf("error %q leaks %q", msg, secret)
+				}
 			}
 		})
 	}
@@ -60,6 +76,8 @@ func TestHostValidationAccepts(t *testing.T) {
 		{"http://db.example.com", "db.example.com:80", false},
 		{"HTTP://db.example.com", "db.example.com:80", false},
 		{"http://[::1]:50051", "[::1]:50051", false},
+		{"http://h:65535", "h:65535", false},
+		{"https://h:1", "h:1", true},
 	} {
 		t.Run(tc.host, func(t *testing.T) {
 			target, secure, err := parseHost(tc.host)

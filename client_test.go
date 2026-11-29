@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"math/big"
 	"net"
+	"net/http"
 	"os"
 	"strings"
 	"sync"
@@ -339,7 +340,10 @@ func TestConnectFailure(t *testing.T) {
 		rociadb.WithHost("http://"+refusedAddr(t)),
 		rociadb.WithoutAuth(),
 		rociadb.WithConnectTimeout(2*time.Second))
-	wantKind(t, err, rociadb.KindConnection)
+	e := wantKind(t, err, rociadb.KindConnection)
+	if !strings.Contains(e.Error(), "refused") {
+		t.Fatalf("the cause must say the connection was refused, got %q", e.Error())
+	}
 	if took := time.Since(start); took > 3*time.Second {
 		t.Fatalf("a refused dial must fail within the connect timeout, took %v", took)
 	}
@@ -439,7 +443,10 @@ func TestTLSConfigIsUsedForAnHTTPSHost(t *testing.T) {
 	// The system roots do not trust the test certificate.
 	_, err := rociadb.New(context.Background(), rociadb.WithHost("https://"+addr), rociadb.WithoutAuth(),
 		rociadb.WithConnectTimeout(2*time.Second))
-	wantKind(t, err, rociadb.KindConnection)
+	e := wantKind(t, err, rociadb.KindConnection)
+	if !strings.Contains(e.Error(), "certificate") {
+		t.Fatalf("the cause must name the certificate problem, got %q", e.Error())
+	}
 
 	c := newClient(t, rociadb.WithHost("https://"+addr), rociadb.WithoutAuth(),
 		rociadb.WithTLSConfig(&tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}))
@@ -737,7 +744,88 @@ func TestCloseTwiceAndUseAfterClose(t *testing.T) {
 	if n := s.CallCount(listTenants); n != 0 {
 		t.Fatalf("a closed client must send nothing, server saw %d", n)
 	}
+	wantKind(t, c.RefreshAuthToken(context.Background()), rociadb.KindConnection)
+	if idp.Requests() != 1 {
+		t.Fatalf("a closed client must not refresh, idp saw %d", idp.Requests())
+	}
 	c.InvalidateAuthToken() // must not panic or block
+}
+
+func TestNoReplayAfterClose(t *testing.T) {
+	idp := testharness.NewIdP(t)
+	s := testharness.NewServer(t)
+	c, err := rociadb.New(context.Background(),
+		rociadb.WithHost(s.Addr()),
+		rociadb.WithClientCredentials(idp.URL(), testClient, testSecret))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	s.FailNext(listTenants, 1, codes.Unauthenticated, "rejected")
+	release := idp.Hold()
+	defer release()
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.ListTenants(context.Background(), nil, "")
+		done <- err
+	}()
+	for idp.Requests() < 2 {
+		time.Sleep(time.Millisecond)
+	}
+	// The refresh the rejection triggered is in flight; close, then let it
+	// finish. The replay must not go out on a closed client.
+	if err := c.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	release()
+	select {
+	case err := <-done:
+		wantKind(t, err, rociadb.KindConnection)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the call never returned")
+	}
+	if n := s.CallCount(listTenants); n != 1 {
+		t.Fatalf("no replay may be sent after Close, server saw %d calls", n)
+	}
+}
+
+// roundTripperFunc is an http.RoundTripper that is not an *http.Transport.
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestAReplacedDefaultTransportIsTolerated(t *testing.T) {
+	original := http.DefaultTransport
+	http.DefaultTransport = roundTripperFunc(func(*http.Request) (*http.Response, error) {
+		return nil, errors.New("the replaced default transport must not be used")
+	})
+	t.Cleanup(func() { http.DefaultTransport = original })
+
+	idp := testharness.NewIdP(t)
+	s := testharness.NewServer(t)
+	c := authedClient(t, s, idp)
+	if _, err := c.ListTenants(context.Background(), nil, ""); err != nil {
+		t.Fatalf("ListTenants: %v", err)
+	}
+	if idp.Requests() != 1 {
+		t.Fatalf("the token must be fetched with the client's own transport, idp saw %d", idp.Requests())
+	}
+
+	viaConn, err := rociadb.NewWithConn(context.Background(), rawConn(t, s.Addr()),
+		rociadb.WithClientCredentials(idp.URL(), testClient, testSecret))
+	if err != nil {
+		t.Fatalf("NewWithConn: %v", err)
+	}
+	_ = viaConn.Close()
+}
+
+func TestHostIsNotLoggedBeforeValidation(t *testing.T) {
+	logger, logs := captureLogs()
+	_, err := rociadb.New(context.Background(), rociadb.WithHost("http://user:hunter2@127.0.0.1:1"),
+		rociadb.WithoutAuth(), rociadb.WithLogger(logger))
+	e := wantKind(t, err, rociadb.KindConfig)
+	if strings.Contains(e.Error(), "hunter2") || strings.Contains(logs.String(), "hunter2") {
+		t.Fatalf("a credential in the host leaked: error %q, logs %q", e.Error(), logs.String())
+	}
 }
 
 func TestCloseIsSafeConcurrently(t *testing.T) {

@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -265,16 +266,20 @@ func (c *config) resolveCredentials() (*auth.Credentials, error) {
 
 // parseHost validates host and returns the dial target (host:port, with the
 // scheme's default port filled in) and whether the host asks for TLS.
+//
+// Its errors never quote host itself, which may carry user information or a
+// query string: they say what is wrong, naming only the scheme or the path.
 func parseHost(host string) (target string, secure bool, err error) {
 	reject := func(what string) (string, bool, error) {
-		return "", false, configError(fmt.Sprintf("RociaDB host must contain only a scheme, hostname and port, got %s in %q", what, host), nil)
+		return "", false, configError("RociaDB host must contain only a scheme, hostname and port, got "+what, nil)
 	}
 	if strings.Contains(host, "#") {
 		return reject("a fragment")
 	}
 	u, perr := url.Parse(host)
 	if perr != nil {
-		return "", false, configError(fmt.Sprintf("invalid RociaDB host %q", host), perr)
+		// The parse error quotes the whole input, so it is not kept.
+		return "", false, configError("invalid RociaDB host: it does not parse as a URL", nil)
 	}
 	var port string
 	switch strings.ToLower(u.Scheme) {
@@ -282,19 +287,29 @@ func parseHost(host string) (target string, secure bool, err error) {
 		port = "80"
 	case "https":
 		port, secure = "443", true
+	case "":
+		return "", false, configError("RociaDB host must start with http:// or https://, got no scheme", nil)
 	default:
-		return "", false, configError(fmt.Sprintf("RociaDB host must start with http:// or https://, got %q", host), nil)
+		// The scheme is not quoted either: "user:secret@host" parses as
+		// scheme "user".
+		return "", false, configError("RociaDB host must start with http:// or https://, got another scheme", nil)
 	}
 	if u.Opaque != "" || u.Hostname() == "" {
-		return "", false, configError(fmt.Sprintf("RociaDB host must name a host, got %q", host), nil)
+		return "", false, configError("RociaDB host must name a host after the scheme", nil)
+	}
+	if u.User != nil {
+		return reject("user information")
 	}
 	if u.Path != "" && u.Path != "/" {
 		return reject(fmt.Sprintf("path %q", u.Path))
 	}
 	if u.RawQuery != "" || u.ForceQuery {
-		return reject(fmt.Sprintf("query %q", u.RawQuery))
+		return reject("a query string")
 	}
 	if p := u.Port(); p != "" {
+		if n, perr := strconv.ParseUint(p, 10, 16); perr != nil || n == 0 {
+			return "", false, configError("RociaDB host must have a port between 1 and 65535", nil)
+		}
 		port = p
 	}
 	return net.JoinHostPort(u.Hostname(), port), secure, nil

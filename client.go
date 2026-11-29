@@ -14,11 +14,13 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/emptypb"
 
 	"github.com/RociaDB/rociadb-core-sdk-go/v2/auth"
@@ -80,11 +82,13 @@ type Client struct {
 // ctx bounds construction only; it is not retained.
 func New(ctx context.Context, opts ...Option) (*Client, error) {
 	cfg := newConfig(opts)
-	cfg.logger.Debug("building rociadb client", "host", cfg.host, "auth_enabled", !cfg.authDisabled)
+	// The host is logged only once it has been validated: before that it may
+	// carry user information or a query string.
 	target, secure, err := parseHost(cfg.host)
 	if err != nil {
 		return nil, err
 	}
+	cfg.logger.Debug("building rociadb client", "host", cfg.host, "auth_enabled", !cfg.authDisabled)
 	s, err := cfg.resolveTransport()
 	if err != nil {
 		return nil, err
@@ -117,7 +121,7 @@ func New(ctx context.Context, opts ...Option) (*Client, error) {
 	}
 	if err := waitReady(ctx, conn, s.connectTimeout); err != nil {
 		_ = conn.Close()
-		return nil, connectionError("failed to connect to "+cfg.host, err)
+		return nil, connectionError("failed to connect to "+target, err)
 	}
 	c, err := build(ctx, cfg, s, creds, conn, cfg.host)
 	if err != nil {
@@ -173,7 +177,10 @@ func waitReady(ctx context.Context, conn *grpc.ClientConn, timeout time.Duration
 		case connectivity.Ready:
 			return nil
 		case connectivity.TransientFailure:
-			return errors.New("the connection attempt failed")
+			if err := connectFailure(ctx, conn); err != nil {
+				return err
+			}
+			continue
 		case connectivity.Shutdown:
 			return errors.New("the connection was shut down")
 		}
@@ -181,6 +188,25 @@ func waitReady(ctx context.Context, conn *grpc.ClientConn, timeout time.Duration
 			return fmt.Errorf("no ready connection within %v: %w", timeout, context.Cause(ctx))
 		}
 	}
+}
+
+// connectFailure returns why conn's last connection attempt failed.
+//
+// gRPC keeps that error only in what it answers a call that cannot be
+// placed, so it asks: a fail-fast call on a connection in transient failure
+// is refused locally with UNAVAILABLE carrying the dial or handshake error,
+// and nothing is sent. The call is the read-only tenant listing, so if the
+// connection happens to become ready in between and the call goes out, it
+// is harmless; any answer other than UNAVAILABLE then means the connection
+// works, and nil is returned so the caller looks at the state again.
+func connectFailure(ctx context.Context, conn *grpc.ClientConn) error {
+	err := conn.Invoke(ctx, pb.TenantService_ListTenants_FullMethodName,
+		&pb.ListTenantsRequest{Page: &pb.PageRequest{Limit: Limit(1)}}, new(pb.ListTenantsResponse))
+	st := status.Convert(err)
+	if err == nil || st.Code() != codes.Unavailable {
+		return nil
+	}
+	return errors.New(st.Message())
 }
 
 // build is the half of construction that has nothing to do with dialing:
@@ -222,8 +248,24 @@ func build(ctx context.Context, cfg *config, s settings, creds *auth.Credentials
 // connect timeout bounds each dial and a 30-second timeout each request, so
 // an identity provider that accepts the connection and never answers cannot
 // hang construction or a refresh.
+//
+// It starts from a copy of http.DefaultTransport, so the program's proxy and
+// TLS settings apply, unless the program replaced it with something other
+// than an *http.Transport; it then starts from the standard defaults.
 func tokenHTTPClient(connectTimeout time.Duration) *http.Client {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
+	var transport *http.Transport
+	if dt, ok := http.DefaultTransport.(*http.Transport); ok {
+		transport = dt.Clone()
+	} else {
+		transport = &http.Transport{
+			Proxy:                 http.ProxyFromEnvironment,
+			ForceAttemptHTTP2:     true,
+			MaxIdleConns:          100,
+			IdleConnTimeout:       90 * time.Second,
+			TLSHandshakeTimeout:   10 * time.Second,
+			ExpectContinueTimeout: time.Second,
+		}
+	}
 	transport.DialContext = (&net.Dialer{Timeout: connectTimeout, KeepAlive: 30 * time.Second}).DialContext
 	return &http.Client{Transport: transport, Timeout: tokenHTTPTimeout}
 }
@@ -232,7 +274,9 @@ func tokenHTTPClient(connectTimeout time.Duration) *http.Client {
 // [New], closes its connection. A client built by [NewWithConn] leaves the
 // caller's connection open.
 //
-// Every call made after Close fails with a [KindConnection] error. Close is
+// Every call that starts after Close fails with a [KindConnection] error,
+// as does [Client.RefreshAuthToken]; a call already in flight ends however
+// the closing connection ends it. Close is
 // safe to call more than once and from several goroutines; only the first
 // call can return an error.
 func (c *Client) Close() error {
@@ -264,9 +308,13 @@ func (c *Client) Close() error {
 // identity provider.
 //
 // A failure is a [KindAuth] error and leaves the cached token in place. With
-// auth disabled it does nothing and returns nil. PERMISSION_DENIED means the
+// auth disabled it does nothing and returns nil. After [Client.Close] it
+// returns a [KindConnection] error. PERMISSION_DENIED means the
 // token lacks a scope; refreshing does not help.
 func (c *Client) RefreshAuthToken(ctx context.Context) error {
+	if err := c.checkOpen(); err != nil {
+		return err
+	}
 	if c.tokens == nil {
 		return nil
 	}
@@ -391,6 +439,10 @@ func withReplay[T any](c *Client, ctx context.Context, op string, attempt func()
 	resp, err := attempt()
 	if err == nil || !c.refreshForReplay(ctx, op, err) {
 		return resp, err
+	}
+	if err := c.checkOpen(); err != nil {
+		var zero T
+		return zero, err
 	}
 	return attempt()
 }
