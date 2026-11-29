@@ -32,6 +32,9 @@ const maxTokenResponseBytes = 1 << 20
 // *http.Client.
 var defaultHTTPClient = &http.Client{Timeout: tokenHTTPTimeout}
 
+// errInvalidTokenURL replaces the error for a token URL that does not parse.
+var errInvalidTokenURL = errors.New("invalid token URL")
+
 // TokenError is a failure to obtain or refresh an access token.
 //
 // Its text never contains the token URL, the client id, the client secret or
@@ -127,7 +130,9 @@ func FetchToken(ctx context.Context, client *http.Client, tokenURL, clientID, cl
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, tokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
-		return nil, &TokenError{Message: "token request failed", Err: redact(err, tokenURL)}
+		// The parse error quotes the offending part of the URL, so none of it
+		// is kept.
+		return nil, &TokenError{Message: "token request failed", Err: errInvalidTokenURL}
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
@@ -279,7 +284,7 @@ func parseExpiresIn(raw []byte) (time.Duration, error) {
 func authorizationValue(t *TokenResponse) (string, error) {
 	v := t.TokenType + " " + t.AccessToken
 	for i := 0; i < len(v); i++ {
-		if c := v[i]; (c < 0x20 && c != '\t') || c > 0x7e {
+		if c := v[i]; c < 0x20 || c > 0x7e {
 			return "", &TokenError{Message: "invalid access token metadata value",
 				Err: fmt.Errorf("byte 0x%02x at offset %d is not visible ASCII", c, i)}
 		}

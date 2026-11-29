@@ -133,7 +133,7 @@ func TestTokenResponseFormattingRedacts(t *testing.T) {
 }
 
 func TestAuthorizationValueRejectsNonASCII(t *testing.T) {
-	for _, tok := range []string{"bad\ntoken", "bad\x7ftoken", "té"} {
+	for _, tok := range []string{"bad\ntoken", "bad\ttoken", "bad\x7ftoken", "té"} {
 		_, err := authorizationValue(&TokenResponse{AccessToken: tok, TokenType: "Bearer"})
 		var te *TokenError
 		if !errors.As(err, &te) || !strings.Contains(te.Error(), "invalid access token metadata value") {
@@ -267,6 +267,23 @@ func TestInsecureTokenURL(t *testing.T) {
 	} {
 		if got := insecureTokenURL(u); got != want {
 			t.Errorf("insecureTokenURL(%q) = %v, want %v", u, got, want)
+		}
+	}
+}
+
+func TestFetchTokenMalformedURLLeaksNothing(t *testing.T) {
+	for _, u := range []string{"http://idp.example:abc/secret-path", "http://[::1:bad/secret-path", "http://idp.example/%zz-secret"} {
+		_, err := FetchToken(context.Background(), nil, u, "my-client-id", "s3cr3t")
+		var te *TokenError
+		if !errors.As(err, &te) || te.Message != "token request failed" || !errors.Is(err, errInvalidTokenURL) {
+			t.Fatalf("%s: got %v", u, err)
+		}
+		for _, text := range renderChain(err) {
+			for _, frag := range []string{"idp.example", "abc", "::1", "secret", "%zz", "my-client-id", "s3cr3t"} {
+				if strings.Contains(text, frag) {
+					t.Fatalf("%s: error text %q contains %q", u, text, frag)
+				}
+			}
 		}
 	}
 }

@@ -339,7 +339,8 @@ func TestAbandonedRefreshIsNotSharedWithWaiters(t *testing.T) {
 func TestRefreshNowSingleFlight(t *testing.T) {
 	idp := testharness.NewIdP(t)
 	m, _ := newIdPManager(t, idp, nil)
-	idp.SetDelay(500 * time.Millisecond)
+	release := idp.Hold()
+	defer release()
 
 	const callers = 50
 	var wg sync.WaitGroup
@@ -352,6 +353,8 @@ func TestRefreshNowSingleFlight(t *testing.T) {
 		}()
 	}
 	waitFor(t, "every other caller to queue behind the first", func() bool { return m.waiting.Load() == callers-1 })
+	waitFor(t, "the first caller to reach the idp", func() bool { return idp.Requests() == 2 })
+	release()
 	wg.Wait()
 	close(errs)
 	for err := range errs {
@@ -371,7 +374,8 @@ func TestConcurrentRefreshesAgainstAFailingIdPShareOneAttempt(t *testing.T) {
 	idp := testharness.NewIdP(t)
 	m, _ := newIdPManager(t, idp, nil)
 	idp.FailNext(16, http.StatusInternalServerError)
-	idp.SetDelay(300 * time.Millisecond)
+	release := idp.Hold()
+	defer release()
 
 	const callers = 8
 	errs := make(chan error, callers)
@@ -379,6 +383,8 @@ func TestConcurrentRefreshesAgainstAFailingIdPShareOneAttempt(t *testing.T) {
 		go func() { errs <- m.RefreshNow(context.Background()) }()
 	}
 	waitFor(t, "the other callers to queue", func() bool { return m.waiting.Load() == callers-1 })
+	waitFor(t, "the first caller to reach the idp", func() bool { return idp.Requests() == 2 })
+	release()
 	for range callers {
 		if err := <-errs; err == nil {
 			t.Fatal("every caller must be told the refresh failed")

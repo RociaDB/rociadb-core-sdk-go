@@ -38,6 +38,7 @@ type IdP struct {
 	expiresIn any
 	omitType  bool
 	delay     time.Duration
+	gate      chan struct{}
 	forms     []url.Values
 }
 
@@ -116,14 +117,47 @@ func (p *IdP) SetDelay(d time.Duration) {
 	p.delay = d
 }
 
+// Hold makes every later request wait, after it has been counted by
+// [IdP.Requests], until release is called; a held request also ends if the
+// client gives up or the provider is stopped. release is safe to call more
+// than once. This lets a test keep a token fetch in flight for exactly as
+// long as it needs, with no timing assumptions.
+func (p *IdP) Hold() (release func()) {
+	gate := make(chan struct{})
+	p.mu.Lock()
+	p.gate = gate
+	p.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			p.mu.Lock()
+			if p.gate == gate {
+				p.gate = nil
+			}
+			p.mu.Unlock()
+			close(gate)
+		})
+	}
+}
+
 func (p *IdP) handle(w http.ResponseWriter, r *http.Request) {
 	parseErr := r.ParseForm()
 
 	p.mu.Lock()
 	p.requests++
 	p.forms = append(p.forms, r.PostForm)
-	delay := p.delay
+	delay, gate := p.delay, p.gate
 	p.mu.Unlock()
+
+	if gate != nil {
+		select {
+		case <-gate:
+		case <-r.Context().Done():
+			return
+		case <-p.done:
+			return
+		}
+	}
 
 	if delay > 0 {
 		select {
