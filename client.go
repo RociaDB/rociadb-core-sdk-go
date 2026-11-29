@@ -102,7 +102,7 @@ func New(ctx context.Context, opts ...Option) (*Client, error) {
 	if secure {
 		tlsCfg := cfg.tlsConfig
 		if tlsCfg == nil {
-			// The system trust store.
+			// The system certificate store.
 			tlsCfg = &tls.Config{MinVersion: tls.VersionTLS12}
 		}
 		transport = credentials.NewTLS(tlsCfg)

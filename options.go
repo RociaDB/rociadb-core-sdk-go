@@ -136,8 +136,8 @@ func WithRequestTimeout(d time.Duration) Option {
 }
 
 // WithTLSConfig replaces the TLS configuration used to dial an https host.
-// Without it the system's trust store is used. Supply your own to trust a
-// private CA (RootCAs), present a client certificate (Certificates), or
+// Without it the system's certificate store is used. Supply your own to
+// accept a private CA (RootCAs), present a client certificate (Certificates), or
 // verify the server's certificate against another name (ServerName).
 //
 // TLS applies to an https host only: an http host stays plaintext whatever

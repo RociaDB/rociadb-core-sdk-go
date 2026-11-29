@@ -399,7 +399,7 @@ func (tenantsOnly) ListTenants(context.Context, *pb.ListTenantsRequest) (*pb.Lis
 }
 
 // tlsServer starts a TLS gRPC server with a fresh self-signed certificate
-// for 127.0.0.1 and returns its address and a pool trusting it.
+// for 127.0.0.1 and returns its address and a pool that accepts it.
 func tlsServer(t *testing.T) (addr string, roots *x509.CertPool) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -440,7 +440,7 @@ func tlsServer(t *testing.T) (addr string, roots *x509.CertPool) {
 func TestTLSConfigIsUsedForAnHTTPSHost(t *testing.T) {
 	addr, roots := tlsServer(t)
 
-	// The system roots do not trust the test certificate.
+	// The system roots do not accept the test certificate.
 	_, err := rociadb.New(context.Background(), rociadb.WithHost("https://"+addr), rociadb.WithoutAuth(),
 		rociadb.WithConnectTimeout(2*time.Second))
 	e := wantKind(t, err, rociadb.KindConnection)

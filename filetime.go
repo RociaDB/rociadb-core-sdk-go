@@ -13,8 +13,8 @@ import (
 const fileTimestampContext = "file timestamp"
 
 // maxQuotedTimestampChars is how much of an unparseable timestamp the decode
-// error quotes. The value is the server's, so its length is not to be
-// trusted: a megabyte in created_at must not turn every log line about it
+// error quotes. The value is the server's, so its length cannot be
+// relied on: a megabyte in created_at must not turn every log line about it
 // into a megabyte. A date, a time, nine fractional digits and a ±hh:mm
 // offset is 35 characters, so a realistic mistake is quoted whole.
 const maxQuotedTimestampChars = 64
