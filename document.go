@@ -278,7 +278,7 @@ func (c *Client) PutDocument(ctx context.Context, tenantID, collection, document
 // GetDocument fetches a single document by id and decodes its JSON into out,
 // which must be a non-nil pointer; anything else is a [KindDecode] error,
 // reported before anything is sent. A document that does not fit out is a
-// [KindDecode] error too.
+// [KindDecode] error too, and out may then be partly filled.
 //
 // Unlike the listings, it returns the value directly rather than a
 // [DocumentPage]: there is nothing to paginate when fetching by id. An

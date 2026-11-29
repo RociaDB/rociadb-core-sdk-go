@@ -2,8 +2,10 @@ package rociadb_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"regexp"
+	"strings"
 	"testing"
 
 	"google.golang.org/grpc/codes"
@@ -338,4 +340,197 @@ func TestDocumentCallsAfterCloseFail(t *testing.T) {
 	_ = c.Close()
 	var out int
 	wantKind(t, c.GetDocument(context.Background(), docTenant, "c", "1", &out), rociadb.KindConnection)
+}
+
+func getJSON(t *testing.T, c *rociadb.Client, collection, id string) string {
+	t.Helper()
+	var raw json.RawMessage
+	if err := c.GetDocument(context.Background(), docTenant, collection, id, &raw); err != nil {
+		t.Fatalf("get %s: %v", id, err)
+	}
+	return string(raw)
+}
+
+func TestReplayedRequestIDOnTheSameTargetIsAbsorbed(t *testing.T) {
+	s := testharness.NewServer(t)
+	c := plainClient(t, s)
+	ctx := context.Background()
+	opts := rociadb.DocumentWriteOptions{RequestID: "write-once"}
+	if err := c.PutDocument(ctx, docTenant, "products", "sku-1", map[string]int{"v": 1}, opts); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.PutDocument(ctx, docTenant, "products", "sku-1", map[string]int{"v": 2}, opts); err != nil {
+		t.Fatalf("replay must be answered ok: %v", err)
+	}
+	if got := getJSON(t, c, "products", "sku-1"); got != `{"v":1}` {
+		t.Fatalf("replay overwrote the first write: %s", got)
+	}
+	if n := s.CallCount(putDocM); n != 2 {
+		t.Fatalf("both calls must reach the server, got %d", n)
+	}
+}
+
+func TestOneRequestIDAcrossTwoDocumentsPerformsBoth(t *testing.T) {
+	s := testharness.NewServer(t)
+	c := plainClient(t, s)
+	opts := rociadb.DocumentWriteOptions{RequestID: "shared-key"}
+	for _, id := range []string{"sku-1", "sku-2"} {
+		if err := c.PutDocument(context.Background(), docTenant, "products", id, map[string]string{"id": id}, opts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{"sku-1", "sku-2"} {
+		if got := getJSON(t, c, "products", id); got != `{"id":"`+id+`"}` {
+			t.Fatalf("%s = %s", id, got)
+		}
+	}
+}
+
+func TestOneRequestIDAcrossPutAndDeletePerformsBoth(t *testing.T) {
+	s := testharness.NewServer(t)
+	c := plainClient(t, s)
+	ctx := context.Background()
+	if err := c.PutDocument(ctx, docTenant, "products", "sku-1", 1, rociadb.DocumentWriteOptions{RequestID: "same"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.DeleteDocument(ctx, docTenant, "products", "sku-1", rociadb.WriteOptions{RequestID: "same"}); err != nil {
+		t.Fatal(err)
+	}
+	var out int
+	if !rociadb.IsNotFound(c.GetDocument(ctx, docTenant, "products", "sku-1", &out)) {
+		t.Fatal("the delete was absorbed")
+	}
+}
+
+func TestRejectedWriteBurnsNoRequestID(t *testing.T) {
+	s := testharness.NewServer(t)
+	c := plainClient(t, s)
+	s.FailNext(putDocM, 1, codes.InvalidArgument, "rejected")
+	opts := rociadb.DocumentWriteOptions{RequestID: "retry-me"}
+	if err := c.PutDocument(context.Background(), docTenant, "products", "sku-1", 1, opts); err == nil {
+		t.Fatal("scripted failure did not reach the caller")
+	}
+	if err := c.PutDocument(context.Background(), docTenant, "products", "sku-1", 2, opts); err != nil {
+		t.Fatal(err)
+	}
+	if got := getJSON(t, c, "products", "sku-1"); got != "2" {
+		t.Fatalf("retry was absorbed: %s", got)
+	}
+}
+
+func TestBoundWriteWithCallerKeyAndReplay(t *testing.T) {
+	s := testharness.NewServer(t)
+	c := plainClient(t, s)
+	ctx := context.Background()
+	opts := rociadb.DocumentWriteOptions{RequestID: "bound-1", NodeBinding: &rociadb.NodeBinding{Label: "product", Graph: "catalog"}}
+	if err := c.PutDocument(ctx, docTenant, "products", "p1", map[string]int{"v": 1}, opts); err != nil {
+		t.Fatal(err)
+	}
+	if got := getJSON(t, c, "products", "p1"); got != `{"v":1}` {
+		t.Fatalf("document = %s", got)
+	}
+	g := pb.NewGraphServiceClient(rawConn(t, s.Addr()))
+	node, err := g.GetNode(ctx, &pb.GetNodeRequest{TenantId: docTenant, Graph: "catalog", NodeId: "product:p1"})
+	if err != nil || string(node.Json) != `{"collection":"products","id":"p1"}` {
+		t.Fatalf("node = %v, %v", node, err)
+	}
+	if s.Requests(putDocM)[0].Message.(*pb.PutDocRequest).RequestId != "bound-1" ||
+		s.Requests(putNodeM)[0].Message.(*pb.PutNodeRequest).RequestId != "bound-1" {
+		t.Fatal("recorded writes do not carry the caller's key")
+	}
+	// A replay with different content is absorbed for both writes.
+	if err := c.PutDocument(ctx, docTenant, "products", "p1", map[string]int{"v": 2}, opts); err != nil {
+		t.Fatal(err)
+	}
+	if got := getJSON(t, c, "products", "p1"); got != `{"v":1}` {
+		t.Fatalf("document replay not absorbed: %s", got)
+	}
+	if n := s.CallCount(putNodeM); n != 2 {
+		t.Fatalf("node writes = %d", n)
+	}
+}
+
+func TestGetDocumentNotFoundCarriesReason(t *testing.T) {
+	s := testharness.NewServer(t)
+	c := plainClient(t, s)
+	s.FailNextWithReason(getDocM, 1, codes.NotFound, "no such document", "document_not_found")
+	var out int
+	err := c.GetDocument(context.Background(), docTenant, "c", "x", &out)
+	e := wantKind(t, err, rociadb.KindStatus)
+	if !rociadb.IsNotFound(err) || e.Reason() != "document_not_found" {
+		t.Fatalf("err = %v, reason %q", err, e.Reason())
+	}
+}
+
+func TestDecodeLimit(t *testing.T) {
+	s := testharness.NewServer(t)
+	doc := map[string]string{"blob": strings.Repeat("x", 5*1024*1024)}
+	c := plainClient(t, s)
+	if err := c.PutDocument(context.Background(), docTenant, "blobs", "big", doc, rociadb.DocumentWriteOptions{}); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	var out map[string]string
+	err := c.GetDocument(context.Background(), docTenant, "blobs", "big", &out)
+	e := wantKind(t, err, rociadb.KindStatus)
+	if e.Status().Code() != codes.ResourceExhausted {
+		t.Fatalf("code = %v, err = %v", e.Status().Code(), err)
+	}
+	raised := plainClient(t, s, rociadb.WithMaxDecodingMessageSize(16*1024*1024))
+	if err := raised.GetDocument(context.Background(), docTenant, "blobs", "big", &out); err != nil || len(out["blob"]) != 5*1024*1024 {
+		t.Fatalf("raised read: %v", err)
+	}
+}
+
+func TestSearchAndQueryFollowCursors(t *testing.T) {
+	s := testharness.NewServer(t)
+	c := plainClient(t, s)
+	ctx := context.Background()
+	for i := 0; i < 5; i++ {
+		if err := c.PutDocument(ctx, docTenant, "items", fmt.Sprintf("key-%d", i), map[string]string{"kind": "a", "name": fmt.Sprint("n", i)}, rociadb.DocumentWriteOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []string{"key-0", "key-1", "key-2", "key-3", "key-4"}
+	collect := func(next func(cursor string) (*rociadb.DocumentPage, error)) []string {
+		var ids []string
+		cursor := ""
+		for pages := 0; pages < 10; pages++ {
+			p, err := next(cursor)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if p.TotalCount != 5 || len(p.IDs) != len(p.Items) {
+				t.Fatalf("page total %d ids %d items %d", p.TotalCount, len(p.IDs), len(p.Items))
+			}
+			ids = append(ids, p.IDs...)
+			if p.NextCursor == "" {
+				if pages != 2 {
+					t.Fatalf("finished after %d pages, want 3", pages+1)
+				}
+				return ids
+			}
+			cursor = p.NextCursor
+		}
+		t.Fatal("cursor never ended")
+		return nil
+	}
+	got := collect(func(cur string) (*rociadb.DocumentPage, error) {
+		return c.SearchDocuments(ctx, docTenant, "items", "kind", "a", rociadb.Limit(2), cur)
+	})
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("search ids = %v", got)
+	}
+	got = collect(func(cur string) (*rociadb.DocumentPage, error) {
+		return c.QueryDocuments(ctx, docTenant, "items",
+			[]rociadb.QueryFilter{{Field: "kind", Operator: rociadb.QueryEq, Values: []any{"a"}}}, nil, rociadb.Limit(2), cur)
+	})
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("query ids = %v", got)
+	}
+	got = collect(func(cur string) (*rociadb.DocumentPage, error) {
+		return c.ListDocuments(ctx, docTenant, "items", rociadb.Limit(2), cur)
+	})
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("list ids = %v", got)
+	}
 }

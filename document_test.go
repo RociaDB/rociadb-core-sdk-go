@@ -1,6 +1,7 @@
 package rociadb
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/RociaDB/rociadb-core-sdk-go/v2/internal/pb"
@@ -26,8 +27,8 @@ func TestNewDocumentPageLastPageAndNoIDs(t *testing.T) {
 
 func TestIDsLengthMismatch(t *testing.T) {
 	_, err := newDocumentPage("listed documents", [][]byte{[]byte(`1`), []byte(`2`)}, []string{"only"}, nil, 2)
-	e, ok := err.(*Error)
-	if !ok || e.Kind != KindDecode {
+	var e *Error
+	if !errors.As(err, &e) || e.Kind != KindDecode {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -62,8 +63,8 @@ func TestDocumentPageDecode(t *testing.T) {
 		"all non slice": p.DecodeAll(&v),
 		"all non ptr":   p.DecodeAll([]int{}),
 	} {
-		e, ok := err.(*Error)
-		if !ok || e.Kind != KindDecode {
+		var e *Error
+		if !errors.As(err, &e) || e.Kind != KindDecode {
 			t.Errorf("%s: err = %v", name, err)
 		}
 	}
@@ -78,7 +79,8 @@ func TestDocumentPageDecodeAll(t *testing.T) {
 	bad, _ := newDocumentPage("x", [][]byte{[]byte(`{"n":1}`), []byte(`[]`)}, nil, nil, 2)
 	keep := []struct{ N int }{{N: 7}}
 	err := bad.DecodeAll(&keep)
-	if err == nil || keep[0].N != 7 || err.(*Error).Kind != KindDecode {
+	var e *Error
+	if !errors.As(err, &e) || keep[0].N != 7 || e.Kind != KindDecode {
 		t.Fatalf("err = %v, keep = %+v", err, keep)
 	}
 }
