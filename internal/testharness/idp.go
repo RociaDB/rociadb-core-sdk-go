@@ -1,6 +1,3 @@
-// Package testharness holds the in-process fakes the SDK's tests run
-// against. It proves things about the client, never about the real server or
-// a real identity provider.
 package testharness
 
 import (
