@@ -372,15 +372,29 @@ func TestChunkedShortSourceNotCommitted(t *testing.T) {
 	data := payload(9)
 	err := c.UploadFileChunked(context.Background(), fileTenant, bucket, "short.bin", bytes.NewReader(data),
 		rociadb.FileStreamUploadOptions{SizeBytes: 10, Checksum: digest(payload(10))})
-	if e := wantKind(t, err, rociadb.KindValidation); !strings.Contains(e.Error(), "SizeBytes") {
+	// The client's own error wins over the status of the aborted stream.
+	e := wantKind(t, err, rociadb.KindValidation)
+	if _, ok := e.Code(); ok || !strings.Contains(e.Error(), "read 9 bytes but SizeBytes declared 10") {
 		t.Fatal(e)
 	}
 	wantNotStored(t, s, "short.bin")
 
+	// The same once full chunks are already on the wire.
+	err = c.UploadFileChunked(context.Background(), fileTenant, bucket, "short-big.bin", bytes.NewReader(payload(2*oneMiB+5)),
+		rociadb.FileStreamUploadOptions{SizeBytes: 3 * oneMiB, Checksum: digest(payload(3 * oneMiB))})
+	e = wantKind(t, err, rociadb.KindValidation)
+	if _, ok := e.Code(); ok || !strings.Contains(e.Error(), "read 2097157 bytes but SizeBytes declared 3145728") {
+		t.Fatal(e)
+	}
+	wantNotStored(t, s, "short-big.bin")
+
 	// And longer than declared, at a size that is not a chunk multiple.
 	err = c.UploadFileChunked(context.Background(), fileTenant, bucket, "long.bin", bytes.NewReader(payload(2048)),
 		rociadb.FileStreamUploadOptions{SizeBytes: 16, Checksum: digest(payload(16))})
-	wantKind(t, err, rociadb.KindValidation)
+	e = wantKind(t, err, rociadb.KindValidation)
+	if _, ok := e.Code(); ok || !strings.Contains(e.Error(), "received more data than SizeBytes (16 bytes) declared") {
+		t.Fatal(e)
+	}
 	wantNotStored(t, s, "long.bin")
 }
 
@@ -521,18 +535,22 @@ func TestChunkedDataWithEOF(t *testing.T) {
 	}
 }
 
-func TestChunkedChecksumMismatchNotCommitted(t *testing.T) {
+func TestChunkedDeclaredChecksumIsStoredAsDeclared(t *testing.T) {
+	// The server records the declared digest without hashing the bytes, and
+	// so does the client: a verified download is how a caller checks it.
 	s := testharness.NewServer(t)
 	c := plainClient(t, s)
-	for _, size := range []int{10, 2 * oneMiB} {
-		data := payload(size)
-		err := c.UploadFileChunked(context.Background(), fileTenant, bucket, "mislabelled.bin", bytes.NewReader(data),
-			rociadb.FileStreamUploadOptions{SizeBytes: uint64(size), Checksum: digest(payload(size + 1))})
-		if e := wantKind(t, err, rociadb.KindValidation); !strings.Contains(e.Error(), "Checksum") {
-			t.Fatal(e)
-		}
-		wantNotStored(t, s, "mislabelled.bin")
+	data := payload(2 * oneMiB)
+	declared := digest(payload(10))
+	if err := c.UploadFileChunked(context.Background(), fileTenant, bucket, "mislabelled.bin", bytes.NewReader(data),
+		rociadb.FileStreamUploadOptions{SizeBytes: uint64(len(data)), Checksum: declared}); err != nil {
+		t.Fatal(err)
 	}
+	if !bytes.Equal(stored(t, s, "mislabelled.bin").Checksum, declared[:]) {
+		t.Fatal("the declared checksum must be stored as declared")
+	}
+	_, err := c.DownloadFileVerified(context.Background(), fileTenant, bucket, "mislabelled.bin")
+	wantKind(t, err, rociadb.KindChecksumMismatch)
 }
 
 func TestChunkedServerRefusingBeforeReadingSurfaces(t *testing.T) {

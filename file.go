@@ -315,18 +315,21 @@ func (c *Client) UploadFile(ctx context.Context, tenantID, bucket, fileName stri
 //
 // opts.SizeBytes must be the exact number of bytes src will produce, and
 // opts.Checksum their SHA-256 digest. Both travel on the first message,
-// which is why they are declared rather than computed, but both are checked
-// here as the bytes go by, and the message that would complete the upload
-// is held back until they have been: it goes out only once src has reported
-// the end of its data (io.EOF), the count is exact and the digest matches.
-// When anything disagrees, the stream is aborted rather than closed, so the
-// server never sees a complete upload and stores nothing:
+// which is why they are declared rather than computed. The checksum is sent
+// as declared and not checked here: the server records it without hashing
+// the bytes either, so a wrong one produces an upload that looks successful
+// while recording a digest the stored file does not satisfy; a verified
+// download ([Client.DownloadFileVerified]) is how a caller checks it.
+//
+// The byte count is checked as the bytes go by, and the message that would
+// complete the upload is held back until it has been: it goes out only once
+// src has reported the end of its data (io.EOF) and the count is exact.
+// When it disagrees, or src fails, the stream is aborted rather than
+// closed, so the server never sees a complete upload and stores nothing:
 //
 //   - src produces more bytes than declared: a [KindValidation] error, as
 //     soon as the excess is read; the offending bytes are never sent.
 //   - src ends short: a [KindValidation] error naming both counts.
-//   - the bytes hash to something other than opts.Checksum: a
-//     [KindValidation] error naming both digests.
 //   - src fails partway through: a [KindIO] error wrapping its error.
 //
 // These client-side errors take precedence over whatever status the server
@@ -469,7 +472,7 @@ func (c *Client) uploadRaw(ctx context.Context, produce func(send func(*pb.Uploa
 }
 
 // rechunker turns an io.Reader into the messages of one chunked upload,
-// checking the byte count and the digest as it goes. next returns the next
+// checking the byte count as it goes. next returns the next
 // message, nil once the upload is complete, or the client-side error that
 // must abort it.
 //
@@ -477,7 +480,7 @@ func (c *Client) uploadRaw(ctx context.Context, produce func(send func(*pb.Uploa
 // the room left in it, so it holds at most one chunk however src slices its
 // data. A full chunk goes out at once unless it is the one that completes
 // the declared total: that one, like a shorter last chunk, waits until src
-// has reported the end of its data and the digest has been checked, since
+// has reported the end of its data, since
 // sending it is what hands the server a stream it considers whole.
 type rechunker struct {
 	head      uploadHead
@@ -488,13 +491,12 @@ type rechunker struct {
 	sent      uint64
 	wroteAny  bool
 	exhausted bool
-	hasher    hash.Hash
 	probe     [512]byte
 	empty     int
 }
 
 func newRechunker(head uploadHead, size uint64, src io.Reader, logger *slog.Logger) *rechunker {
-	return &rechunker{head: head, size: size, src: src, logger: logger, buf: make([]byte, 0, uploadChunkSize), hasher: sha256.New()}
+	return &rechunker{head: head, size: size, src: src, logger: logger, buf: make([]byte, 0, uploadChunkSize)}
 }
 
 // held is the number of declared bytes read so far, sent or buffered.
@@ -525,16 +527,8 @@ func (r *rechunker) next() (*pb.UploadRequest, error) {
 	}
 }
 
-// emit turns the buffer into the next message, checking the digest first
-// when it is the message that completes the upload.
+// emit turns the buffer into the next message.
 func (r *rechunker) emit() (*pb.UploadRequest, error) {
-	if r.held() == r.size {
-		var sum [32]byte
-		r.hasher.Sum(sum[:0])
-		if sum != r.head.checksum {
-			return nil, validationError(fmt.Sprintf("UploadFileChunked read bytes whose SHA-256 is %x, but Checksum declared %x", sum, r.head.checksum))
-		}
-	}
 	chunk := r.buf
 	r.buf = nil
 	if r.sent+uint64(len(chunk)) < r.size {
@@ -561,7 +555,6 @@ func (r *rechunker) read() error {
 	var err error
 	if len(r.buf) < uploadChunkSize {
 		n, err = r.src.Read(r.buf[len(r.buf):uploadChunkSize])
-		r.hasher.Write(r.buf[len(r.buf) : len(r.buf)+n])
 		r.buf = r.buf[:len(r.buf)+n]
 	} else {
 		n, err = r.src.Read(r.probe[:])

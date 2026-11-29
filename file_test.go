@@ -681,18 +681,14 @@ func TestRechunkNeverAsksTheSourceForMoreThanOneChunk(t *testing.T) {
 	wantWireShape(t, reqs)
 }
 
-func TestRechunkWithholdsTheCompletingChunkOnAChecksumMismatch(t *testing.T) {
-	for _, size := range []int{10, mib, 2*mib + 7} {
-		data := patterned(size)
-		wrong := sha256.Sum256(append([]byte{1}, data...))
-		reqs, err := collectRechunkedWith(testHead(defaultContentType, "req"), uint64(size), wrong, chunks(data), slog.New(slog.DiscardHandler))
-		e := wantKindOf(t, err, KindValidation)
-		if !strings.Contains(e.Error(), "Checksum") {
-			t.Fatal(e)
-		}
-		if sentBytes(reqs) >= size {
-			t.Fatalf("%d: the completing chunk went out (%d bytes)", size, sentBytes(reqs))
-		}
+func TestRechunkSendsTheDeclaredChecksumUnchecked(t *testing.T) {
+	// The checksum is declared, not verified: the client sends it as given,
+	// as the server records it as given.
+	data := patterned(2*mib + 7)
+	declared := sha256.Sum256([]byte("not the payload"))
+	reqs, err := collectRechunkedWith(testHead(defaultContentType, "req"), uint64(len(data)), declared, chunks(data), slog.New(slog.DiscardHandler))
+	if err != nil || !bytes.Equal(reassemble(reqs), data) || !bytes.Equal(reqs[0].Checksum, declared[:]) {
+		t.Fatalf("%v", err)
 	}
 }
 
