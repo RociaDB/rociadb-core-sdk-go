@@ -142,7 +142,7 @@ func (m *TokenManager) install(tr *TokenResponse) error {
 		return err
 	}
 	lifetime := tr.ExpiresIn
-	if !tr.HasExpiresIn {
+	if tr.expiresInOmitted {
 		m.logger.Warn("the token response omitted expires_in; assuming a short lifetime and refreshing on that cadence",
 			"assumed_expires_in_secs", int64(assumedExpiresIn/time.Second))
 		lifetime = assumedExpiresIn
@@ -155,9 +155,9 @@ func (m *TokenManager) install(tr *TokenResponse) error {
 	return nil
 }
 
-// Token returns the cached token's type and value. The value is a live
+// token returns the cached token's type and value. The value is a live
 // credential: never log it.
-func (m *TokenManager) Token() (tokenType, accessToken string) {
+func (m *TokenManager) token() (tokenType, accessToken string) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.tokenType, m.accessToken

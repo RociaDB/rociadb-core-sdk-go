@@ -40,8 +40,8 @@ func TestExpiresInForms(t *testing.T) {
 	}
 	for _, c := range cases {
 		tr := parse(t, `{"access_token":"abc","expires_in":`+c.json+`,"token_type":"Bearer"}`)
-		if tr.ExpiresIn != c.want || !tr.HasExpiresIn {
-			t.Errorf("expires_in %s: got %v (has=%v), want %v", c.json, tr.ExpiresIn, tr.HasExpiresIn, c.want)
+		if tr.ExpiresIn != c.want || tr.expiresInOmitted {
+			t.Errorf("expires_in %s: got %v (omitted=%v), want %v", c.json, tr.ExpiresIn, tr.expiresInOmitted, c.want)
 		}
 	}
 
@@ -68,8 +68,8 @@ func TestExpiresInAbsentOrNull(t *testing.T) {
 		`{"access_token":"abc","expires_in":null,"token_type":"B"}`,
 	} {
 		tr := parse(t, body)
-		if tr.HasExpiresIn || tr.ExpiresIn != 0 {
-			t.Errorf("%s: got ExpiresIn=%v HasExpiresIn=%v, want 0/false", body, tr.ExpiresIn, tr.HasExpiresIn)
+		if !tr.expiresInOmitted || tr.ExpiresIn != 300*time.Second {
+			t.Errorf("%s: got ExpiresIn=%v omitted=%v, want the assumed 300s", body, tr.ExpiresIn, tr.expiresInOmitted)
 		}
 	}
 }
@@ -117,7 +117,7 @@ func TestTokenResponseRejectsMissingAccessToken(t *testing.T) {
 }
 
 func TestTokenResponseFormattingRedacts(t *testing.T) {
-	tr := TokenResponse{AccessToken: "live-bearer-credential", TokenType: "Bearer", ExpiresIn: 600 * time.Second, HasExpiresIn: true}
+	tr := TokenResponse{AccessToken: "live-bearer-credential", TokenType: "Bearer", ExpiresIn: 600 * time.Second}
 	var logged strings.Builder
 	slog.New(slog.NewTextHandler(&logged, nil)).Info("t", "token", tr, "ptr", &tr)
 	out := fmt.Sprintf("%v %+v %#v %s %v %+v %#v", tr, tr, tr, tr, &tr, &tr, &tr) + logged.String()
@@ -151,7 +151,7 @@ func TestFetchTokenSendsClientCredentialsInTheForm(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tr.AccessToken != "token-1" || tr.TokenType != "Bearer" || tr.ExpiresIn != 600*time.Second || !tr.HasExpiresIn {
+	if tr.AccessToken != "token-1" || tr.TokenType != "Bearer" || tr.ExpiresIn != 600*time.Second || tr.expiresInOmitted {
 		t.Fatalf("got %+v", *tr)
 	}
 	forms := idp.Forms()

@@ -62,7 +62,7 @@ func TestNewTokenManagerFetchesTheFirstToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if typ, tok := m.Token(); typ != "Bearer" || tok != "token-1" {
+	if typ, tok := m.token(); typ != "Bearer" || tok != "token-1" {
 		t.Fatalf("Token() = %q, %q", typ, tok)
 	}
 	if idp.Requests() != 1 {
@@ -203,7 +203,7 @@ func TestFailedRefreshKeepsCachedToken(t *testing.T) {
 	if !errors.As(err, &te) {
 		t.Fatalf("want *TokenError, got %v", err)
 	}
-	if _, tok := m.Token(); tok != "still-valid-token" {
+	if _, tok := m.token(); tok != "still-valid-token" {
 		t.Fatalf("a failed refresh replaced the cached token with %q", tok)
 	}
 }
@@ -415,7 +415,7 @@ func TestEnsureFreshRefreshesUnderTheMargin(t *testing.T) {
 	if n := m.fetchAttempts.Load(); n != 1 {
 		t.Fatalf("fetch attempts = %d, want 1", n)
 	}
-	if _, tok := m.Token(); tok != "nearly-expired" {
+	if _, tok := m.token(); tok != "nearly-expired" {
 		t.Fatalf("cached token replaced with %q", tok)
 	}
 }
@@ -444,7 +444,7 @@ func TestEnsureFreshAgainstTheIdP(t *testing.T) {
 	if err := m.EnsureFresh(context.Background(), 5*time.Second); err != nil || idp.Requests() != 2 {
 		t.Fatalf("4s left of 10: err=%v requests=%d", err, idp.Requests())
 	}
-	if _, tok := m.Token(); tok != "token-2" {
+	if _, tok := m.token(); tok != "token-2" {
 		t.Fatalf("token = %q", tok)
 	}
 }

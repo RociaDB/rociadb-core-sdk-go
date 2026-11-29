@@ -187,7 +187,7 @@ func offlineManager(t *testing.T, accessToken string, expiresIn, issuedAgo time.
 	t.Helper()
 	clk := newFakeClock()
 	m := newManager(nil, NewCredentials(offlineTokenURL, "unused-client-id", "unused-client-secret"), nil, clk)
-	if err := m.install(&TokenResponse{AccessToken: accessToken, TokenType: "Bearer", ExpiresIn: expiresIn, HasExpiresIn: true}); err != nil {
+	if err := m.install(&TokenResponse{AccessToken: accessToken, TokenType: "Bearer", ExpiresIn: expiresIn}); err != nil {
 		t.Fatalf("install: %v", err)
 	}
 	clk.Advance(issuedAgo)

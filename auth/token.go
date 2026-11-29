@@ -63,7 +63,8 @@ func (e *TokenError) Unwrap() error { return e.Err }
 // Decoding is tolerant of how real identity providers differ from the letter
 // of RFC 6749: expires_in is accepted as a whole number (3600), a fractional
 // one (3600.5, truncated toward zero) or either written as a string
-// ("3600"); a missing or null expires_in leaves HasExpiresIn false; a missing
+// ("3600"); a missing or null expires_in is read as an assumed 300 seconds
+// (the [TokenManager] warns when it installs such a token); a missing
 // token_type becomes "Bearer". Unknown fields are ignored. A missing
 // access_token, or an expires_in that is present but not a usable
 // non-negative number, is an error rather than a guess.
@@ -77,15 +78,18 @@ type TokenResponse struct {
 	// preserved, or "Bearer" when it reported none.
 	TokenType string
 	// ExpiresIn is the lifetime the identity provider advertised, counted
-	// from issuance, in whole seconds. Zero when HasExpiresIn is false.
+	// from issuance, in whole seconds, or the assumed 300 seconds when the
+	// response carried no expires_in.
 	ExpiresIn time.Duration
-	// HasExpiresIn reports whether the response carried expires_in at all.
-	HasExpiresIn bool
+
+	// expiresInOmitted records that ExpiresIn is the assumed lifetime, so
+	// the TokenManager can warn when it installs the token.
+	expiresInOmitted bool
 }
 
 func (t TokenResponse) fields() string {
-	return fmt.Sprintf("{AccessToken: [REDACTED], TokenType: %q, ExpiresIn: %v, HasExpiresIn: %t}",
-		t.TokenType, t.ExpiresIn, t.HasExpiresIn)
+	return fmt.Sprintf("{AccessToken: [REDACTED], TokenType: %q, ExpiresIn: %v}",
+		t.TokenType, t.ExpiresIn)
 }
 
 // String formats the response with the access token redacted.
@@ -100,7 +104,6 @@ func (t TokenResponse) LogValue() slog.Value {
 		slog.String("access_token", "[REDACTED]"),
 		slog.String("token_type", t.TokenType),
 		slog.Duration("expires_in", t.ExpiresIn),
-		slog.Bool("has_expires_in", t.HasExpiresIn),
 	)
 }
 
@@ -245,7 +248,9 @@ func parseTokenResponse(body []byte) (*TokenResponse, error) {
 		if err != nil {
 			return nil, err
 		}
-		tr.ExpiresIn, tr.HasExpiresIn = d, true
+		tr.ExpiresIn = d
+	} else {
+		tr.ExpiresIn, tr.expiresInOmitted = assumedExpiresIn, true
 	}
 	return tr, nil
 }

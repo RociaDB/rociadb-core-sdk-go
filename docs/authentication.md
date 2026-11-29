@@ -289,9 +289,10 @@ if err := manager.EnsureFresh(ctx, 5*time.Second); err != nil {
 ```
 
 `auth.FetchToken` is the one-shot fetch underneath it, and
-`auth.TokenResponse` what it returns: `AccessToken`, `TokenType`, `ExpiresIn`
-and `HasExpiresIn`. `TokenManager.Token` returns the cached type and value;
-the value is a live credential, never to be logged.
+`auth.TokenResponse` what it returns: `AccessToken`, `TokenType` and
+`ExpiresIn`, which is the assumed 300 seconds when the identity provider
+omitted `expires_in`. The access token is a live credential, never to be
+logged.
 
 ## What the client accepts from an identity provider
 
