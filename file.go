@@ -285,13 +285,13 @@ func chunkUploadRequests(head uploadHead, data []byte) []*pb.UploadRequest {
 // on an upload the server had already committed is absorbed rather than
 // written twice. The request timeout ([WithRequestTimeout]) does not apply
 // to any upload: bound it with ctx.
-func (c *Client) UploadFile(ctx context.Context, tenantID, bucket, fileName string, data []byte, opts FileUploadOptions) error {
+func (c *Client) UploadFile(ctx context.Context, tenantID, bucket, fileID string, data []byte, opts FileUploadOptions) error {
 	size := uint64(len(data))
 	if err := validateFileSize(size, c.maxFileBytes); err != nil {
 		return err
 	}
-	c.logger.Debug("uploading file", "tenant_id", tenantID, "bucket", bucket, "file_id", fileName, "size_bytes", size)
-	head := newUploadHead(tenantID, bucket, fileName, opts.ContentType, resolveChecksum(opts.Checksum, data), opts.RequestID, opts.Timestamps)
+	c.logger.Debug("uploading file", "tenant_id", tenantID, "bucket", bucket, "file_id", fileID, "size_bytes", size)
+	head := newUploadHead(tenantID, bucket, fileID, opts.ContentType, resolveChecksum(opts.Checksum, data), opts.RequestID, opts.Timestamps)
 	_, err := withReplay(c, ctx, uploadOperation, func() (struct{}, error) {
 		// A fresh message list per attempt, carrying the same request id:
 		// that is what makes the replay safe.
@@ -311,7 +311,7 @@ func (c *Client) UploadFile(ctx context.Context, tenantID, bucket, fileName stri
 // UploadFileChunked uploads a file read from src without buffering it: the
 // bytes are re-sliced into 1 MiB messages (the last one possibly shorter),
 // however src happens to deliver them, and never more than one message's
-// worth is held at a time.
+// worth is held at a time. src must not be nil.
 //
 // opts.SizeBytes must be the exact number of bytes src will produce, and
 // opts.Checksum their SHA-256 digest. Both travel on the first message,
@@ -357,12 +357,12 @@ func (c *Client) UploadFile(ctx context.Context, tenantID, bucket, fileName stri
 // reusing opts.RequestID so the server recognises the replay. ctx bounds the
 // whole transfer; no request timeout applies. src itself is not interrupted
 // by ctx: a Read that blocks forever blocks the upload.
-func (c *Client) UploadFileChunked(ctx context.Context, tenantID, bucket, fileName string, src io.Reader, opts FileStreamUploadOptions) error {
+func (c *Client) UploadFileChunked(ctx context.Context, tenantID, bucket, fileID string, src io.Reader, opts FileStreamUploadOptions) error {
 	if err := validateFileSize(opts.SizeBytes, c.maxFileBytes); err != nil {
 		return err
 	}
-	c.logger.Debug("uploading file from a chunk stream", "tenant_id", tenantID, "bucket", bucket, "file_id", fileName, "size_bytes", opts.SizeBytes)
-	head := newUploadHead(tenantID, bucket, fileName, opts.ContentType, opts.Checksum, opts.RequestID, opts.Timestamps)
+	c.logger.Debug("uploading file from a chunk stream", "tenant_id", tenantID, "bucket", bucket, "file_id", fileID, "size_bytes", opts.SizeBytes)
+	head := newUploadHead(tenantID, bucket, fileID, opts.ContentType, opts.Checksum, opts.RequestID, opts.Timestamps)
 	rc := newRechunker(head, opts.SizeBytes, src, c.logger)
 	return c.uploadRaw(ctx, func(send func(*pb.UploadRequest) error) error {
 		for {
@@ -379,8 +379,8 @@ func (c *Client) UploadFileChunked(ctx context.Context, tenantID, bucket, fileNa
 
 // UploadFileStream uploads a caller-built sequence of [UploadRequest]
 // messages as they are, the escape hatch for a stream the other two uploads
-// cannot express. Nothing is re-chunked, hashed, checked or generated; the
-// caller owns the server's wire contract:
+// cannot express. The sequence must not be nil. Nothing is re-chunked,
+// hashed, checked or generated; the caller owns the server's wire contract:
 //
 //   - the first message carries the tenant id, bucket, file id, size_bytes
 //     (the exact total) and checksum (the SHA-256 of the whole file, 32 raw
@@ -621,8 +621,8 @@ func (r *rechunker) read() error {
 // every later Read returns an error wrapping [fs.ErrClosed]. Read is not
 // safe for concurrent use; Close may be called at any time. Close the
 // reader when done with it, even after io.EOF.
-func (c *Client) DownloadFileStream(ctx context.Context, tenantID, bucket, fileName string) (io.ReadCloser, error) {
-	stream, cancel, err := c.openDownload(ctx, tenantID, bucket, fileName)
+func (c *Client) DownloadFileStream(ctx context.Context, tenantID, bucket, fileID string) (io.ReadCloser, error) {
+	stream, cancel, err := c.openDownload(ctx, tenantID, bucket, fileID)
 	if err != nil {
 		return nil, err
 	}
@@ -631,11 +631,14 @@ func (c *Client) DownloadFileStream(ctx context.Context, tenantID, bucket, fileN
 
 // openDownload opens the Download stream on a context of its own, which the
 // returned cancel ends; on failure it has already been cancelled.
-func (c *Client) openDownload(ctx context.Context, tenantID, bucket, fileName string) (grpc.ServerStreamingClient[pb.DownloadResponse], context.CancelFunc, error) {
-	c.logger.Debug("downloading file", "tenant_id", tenantID, "bucket", bucket, "file_id", fileName)
+func (c *Client) openDownload(ctx context.Context, tenantID, bucket, fileID string) (grpc.ServerStreamingClient[pb.DownloadResponse], context.CancelFunc, error) {
+	if err := c.checkOpen(); err != nil {
+		return nil, nil, err
+	}
+	c.logger.Debug("downloading file", "tenant_id", tenantID, "bucket", bucket, "file_id", fileID)
 	c.refreshBeforeStream(ctx, downloadOperation)
 	sctx, cancel := context.WithCancel(ctx)
-	req := &pb.DownloadRequest{TenantId: tenantID, Bucket: bucket, FileId: fileName}
+	req := &pb.DownloadRequest{TenantId: tenantID, Bucket: bucket, FileId: fileID}
 	stream, err := serverStreaming(c, sctx, downloadOperation, req, c.files.Download)
 	if err != nil {
 		cancel()
@@ -728,8 +731,8 @@ func receive(ctx context.Context, stream grpc.ServerStreamingClient[pb.DownloadR
 //
 // The opening call is refreshed and replayed as for
 // [Client.DownloadFileStream]; no request timeout applies.
-func (c *Client) DownloadFile(ctx context.Context, tenantID, bucket, fileName string) ([]byte, error) {
-	stream, cancel, err := c.openDownload(ctx, tenantID, bucket, fileName)
+func (c *Client) DownloadFile(ctx context.Context, tenantID, bucket, fileID string) ([]byte, error) {
+	stream, cancel, err := c.openDownload(ctx, tenantID, bucket, fileID)
 	if err != nil {
 		return nil, err
 	}
@@ -782,14 +785,14 @@ func (c *Client) DownloadFile(ctx context.Context, tenantID, bucket, fileName st
 // server reporting an absurd size cannot make the client reserve gigabytes
 // up front. [Client.DownloadFileVerifiedTo] removes the buffer altogether.
 // The request timeout covers the Stat call but not the download stream.
-func (c *Client) DownloadFileVerified(ctx context.Context, tenantID, bucket, fileName string) ([]byte, error) {
-	md, err := c.StatFile(ctx, tenantID, bucket, fileName)
+func (c *Client) DownloadFileVerified(ctx context.Context, tenantID, bucket, fileID string) ([]byte, error) {
+	md, err := c.StatFile(ctx, tenantID, bucket, fileID)
 	if err != nil {
 		return nil, err
 	}
-	c.logger.Debug("downloading file with verification", "tenant_id", tenantID, "bucket", bucket, "file_id", fileName, "size_bytes", md.SizeBytes)
+	c.logger.Debug("downloading file with verification", "tenant_id", tenantID, "bucket", bucket, "file_id", fileID, "size_bytes", md.SizeBytes)
 	buf := bytes.NewBuffer(make([]byte, 0, preallocatedDownloadCapacity(md.SizeBytes)))
-	if _, err := c.downloadVerifiedInto(ctx, tenantID, bucket, fileName, md, buf); err != nil {
+	if _, err := c.downloadVerifiedInto(ctx, tenantID, bucket, fileID, md, buf); err != nil {
 		return nil, err
 	}
 	return buf.Bytes(), nil
@@ -798,7 +801,7 @@ func (c *Client) DownloadFileVerified(ctx context.Context, tenantID, bucket, fil
 // DownloadFileVerifiedTo downloads a file straight into w, checking it
 // against the metadata the server recorded for it, without buffering it,
 // and returns the number of bytes written (on success, necessarily
-// [FileMetadata.SizeBytes]).
+// [FileMetadata.SizeBytes]). w must not be nil.
 //
 // The checks are those of [Client.DownloadFileVerified]: the same Stat first,
 // the same SHA-256 fed chunk by chunk, the size and then the digest. Each
@@ -836,21 +839,21 @@ func (c *Client) DownloadFileVerified(ctx context.Context, tenantID, bucket, fil
 // The opening call is refreshed and replayed as for every download. The
 // request timeout covers the Stat call but not the download; bound the
 // transfer with ctx.
-func (c *Client) DownloadFileVerifiedTo(ctx context.Context, tenantID, bucket, fileName string, w io.Writer) (uint64, error) {
-	md, err := c.StatFile(ctx, tenantID, bucket, fileName)
+func (c *Client) DownloadFileVerifiedTo(ctx context.Context, tenantID, bucket, fileID string, w io.Writer) (uint64, error) {
+	md, err := c.StatFile(ctx, tenantID, bucket, fileID)
 	if err != nil {
 		return 0, err
 	}
-	c.logger.Debug("downloading file with verification into a caller-supplied writer", "tenant_id", tenantID, "bucket", bucket, "file_id", fileName, "size_bytes", md.SizeBytes)
-	return c.downloadVerifiedInto(ctx, tenantID, bucket, fileName, md, w)
+	c.logger.Debug("downloading file with verification into a caller-supplied writer", "tenant_id", tenantID, "bucket", bucket, "file_id", fileID, "size_bytes", md.SizeBytes)
+	return c.downloadVerifiedInto(ctx, tenantID, bucket, fileID, md, w)
 }
 
 // downloadVerifiedInto streams one download into w, verifying it against md,
 // which is never re-read: verifying against metadata the download did not
 // start from would be wrong.
-func (c *Client) downloadVerifiedInto(ctx context.Context, tenantID, bucket, fileName string, md *FileMetadata, w io.Writer) (uint64, error) {
+func (c *Client) downloadVerifiedInto(ctx context.Context, tenantID, bucket, fileID string, md *FileMetadata, w io.Writer) (uint64, error) {
 	v := newVerifiedDownload(md.SizeBytes)
-	stream, cancel, err := c.openDownload(ctx, tenantID, bucket, fileName)
+	stream, cancel, err := c.openDownload(ctx, tenantID, bucket, fileID)
 	if err != nil {
 		return 0, err
 	}
@@ -933,9 +936,9 @@ func (v *verifiedDownload) finish(expectedChecksum []byte) (uint64, error) {
 // response is validated: a timestamp fails only when asked to parse (see
 // [FileTimestamp]), and the checksum is compared only by the verified
 // downloads.
-func (c *Client) StatFile(ctx context.Context, tenantID, bucket, fileName string) (*FileMetadata, error) {
-	c.logger.Debug("reading file metadata", "tenant_id", tenantID, "bucket", bucket, "file_id", fileName)
-	resp, err := unary(c, ctx, "failed to stat file", &pb.StatRequest{TenantId: tenantID, Bucket: bucket, FileId: fileName}, c.files.Stat)
+func (c *Client) StatFile(ctx context.Context, tenantID, bucket, fileID string) (*FileMetadata, error) {
+	c.logger.Debug("reading file metadata", "tenant_id", tenantID, "bucket", bucket, "file_id", fileID)
+	resp, err := unary(c, ctx, "failed to stat file", &pb.StatRequest{TenantId: tenantID, Bucket: bucket, FileId: fileID}, c.files.Stat)
 	if err != nil {
 		return nil, err
 	}
@@ -983,9 +986,9 @@ func (c *Client) ListFiles(ctx context.Context, tenantID, bucket string, limit *
 // there. Only the published version is removed; an upload in flight is
 // never erased. When opts.RequestID is empty the key "delete_file:<uuid>"
 // is generated.
-func (c *Client) DeleteFile(ctx context.Context, tenantID, bucket, fileName string, opts WriteOptions) error {
-	c.logger.Debug("deleting file", "tenant_id", tenantID, "bucket", bucket, "file_id", fileName)
-	req := &pb.DeleteRequest{TenantId: tenantID, Bucket: bucket, FileId: fileName, RequestId: requestKey(opts.RequestID, "delete_file:")}
+func (c *Client) DeleteFile(ctx context.Context, tenantID, bucket, fileID string, opts WriteOptions) error {
+	c.logger.Debug("deleting file", "tenant_id", tenantID, "bucket", bucket, "file_id", fileID)
+	req := &pb.DeleteRequest{TenantId: tenantID, Bucket: bucket, FileId: fileID, RequestId: requestKey(opts.RequestID, "delete_file:")}
 	_, err := unary(c, ctx, "failed to delete file", req, c.files.Delete)
 	return err
 }

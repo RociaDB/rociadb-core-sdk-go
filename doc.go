@@ -64,7 +64,14 @@
 //
 // # Errors
 //
-// Every failure is an [*Error]. Its Kind says what failed: [KindConfig] for
+// Every failure a [Client] method returns is an [*Error], with two
+// exceptions that still let errors.As find one where there is one: [Retry]
+// returns the operation's own error, or, when ctx ends while it waits, an
+// error wrapping both ctx's error and the last failure; and the reader
+// [Client.DownloadFileStream] returns follows io.Reader, so its Read
+// returns io.EOF at the end of the file and an error wrapping fs.ErrClosed
+// after Close (any other Read failure is an [*Error]). The Kind says what
+// failed: [KindConfig] for
 // a configuration mistake found while building the client, [KindConnection]
 // for a failed dial or a closed client, [KindAuth] for the identity provider,
 // [KindValidation] for a client-side rule on one call's arguments, and

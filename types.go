@@ -6,11 +6,6 @@ import "github.com/RociaDB/rociadb-core-sdk-go/v2/internal/pb"
 // listing returns it: its name and how many documents it holds.
 type CollectionInfo = pb.CollectionInfo
 
-// DownloadResponse is one message of a file download stream: the next chunk
-// of the file's bytes. The wire contract makes no promise about how a file
-// is sliced into chunks.
-type DownloadResponse = pb.DownloadResponse
-
 // Neighbor is one neighbour of a graph node: the neighbouring node's id and
 // the id of the edge that joins them.
 type Neighbor = pb.Neighbor

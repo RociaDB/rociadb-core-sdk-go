@@ -237,3 +237,19 @@ func TestResolveCredentialsPrefersExplicitOverEnvironment(t *testing.T) {
 		t.Fatalf("disabled auth resolves no credentials, got %v, %v", creds, err)
 	}
 }
+
+func TestConnectionLabelDropsWhatMayBeACredential(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{"127.0.0.1:50051", "127.0.0.1:50051"},
+		{"dns:///rocia.internal:443", "dns:///rocia.internal:443"},
+		{"http://user:pw@h:1/a/path?token=x#f", "http://h:1/a/path"},
+		{"passthrough:///user:pw@127.0.0.1:1", "passthrough:///127.0.0.1:1"},
+		{"dns://u:p@resolver/h:1", "dns://resolver/h:1"},
+		{"u:p@h:1/a@b", "h:1/b"},
+		{"unix:///tmp/rocia.sock", "unix:///tmp/rocia.sock"},
+	} {
+		if got := connectionLabel(c.in); got != c.want {
+			t.Errorf("connectionLabel(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}

@@ -172,7 +172,11 @@ for {
 		log.Fatal(err)
 	}
 	for i, document := range page.Items {
-		fmt.Printf("%s: %s\n", page.IDs[i], document)
+		// A server older than 1.0.0 sends no ids, so IDs may be empty.
+		if len(page.IDs) == len(page.Items) {
+			fmt.Printf("%s: ", page.IDs[i])
+		}
+		fmt.Printf("%s\n", document)
 	}
 	if page.NextCursor == "" {
 		break
@@ -186,7 +190,11 @@ See [pagination](docs/pagination.md) for limits, cursor scoping and what
 
 ### Errors
 
-Every failure is a `*rociadb.Error`. Its `Kind` says what failed, and for a
+Every failure a client method returns is a `*rociadb.Error` (`Retry` wraps
+it with the context error when it gives up waiting, and the download
+stream's `Read` also returns `io.EOF` and, after `Close`, `fs.ErrClosed`, as
+an `io.Reader` does; `errors.As` finds the `*rociadb.Error` either way). Its
+`Kind` says what failed, and for a
 call the server refused, `Code()`, `Reason()` and `Status()` say how. The
 `Is*` predicates cover the codes worth branching on — `IsUnauthenticated`,
 `IsPermissionDenied`, `IsNotFound`, `IsInvalidArgument`, `IsAlreadyExists`

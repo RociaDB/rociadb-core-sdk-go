@@ -466,7 +466,9 @@ func TestChunkedSourceFailingAfterItsLastByteSucceeds(t *testing.T) {
 		if !bytes.Equal(stored(t, s, "reset.bin").Bytes, data) {
 			t.Fatalf("%d: stored bytes differ", size)
 		}
-		if !strings.Contains(logs.String(), "level=WARN") {
+		// The client without auth always warns once when it is built, so the
+		// assertion names the policy's own message.
+		if !strings.Contains(logs.String(), `level=WARN msg="the upload source failed after every declared byte had been read`) {
 			t.Fatalf("%d: the forgiven failure must be a warning: %q", size, logs.String())
 		}
 	}

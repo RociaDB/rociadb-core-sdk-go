@@ -115,7 +115,11 @@ func Example_pagination() {
 			log.Fatal(err)
 		}
 		for i, document := range page.Items {
-			fmt.Printf("%s: %s\n", page.IDs[i], document)
+			// A server older than 1.0.0 sends no ids, so IDs may be empty.
+			if len(page.IDs) == len(page.Items) {
+				fmt.Printf("%s: ", page.IDs[i])
+			}
+			fmt.Printf("%s\n", document)
 		}
 		if page.NextCursor == "" {
 			break

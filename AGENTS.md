@@ -40,6 +40,10 @@ This repository holds the Go client for RociaDB's gRPC services, module
 - `scripts/check-proto.sh` — `proto/rocia/v1/rocia.proto` is still the
   published contract for the version in `proto/CONTRACT` (it fetches it, so it
   needs network access).
+- The word grep of the `foreign-names` job in `.github/workflows/ci.yml` must
+  print nothing: no Go or Markdown file names another SDK or its language.
+  Run it as written there (locally, add `--exclude-dir=.superpowers
+  --exclude-dir=superpowers` for the untracked working notes).
 
 Run all of them before submitting changes.
 
@@ -56,6 +60,7 @@ a newer run cancels a superseded one. One job per command above:
 - `generated` — `scripts/generate.sh`, then `git diff --exit-code internal/pb`.
 - `proto-contract` — `scripts/check-proto.sh`.
 - `mod-tidy` — `go mod tidy`, then `git diff --exit-code go.mod go.sum`.
+- `foreign-names` — the word grep above; it fails when it prints anything.
 
 Keep the jobs on hosted runners: this repository accepts forks, and the tests
 run repository code.
@@ -100,7 +105,7 @@ documentation in English only. Do not edit generated output.
 - **Payloads are `encoding/json`.** Writes take `any`; reads that decode take
   an `out` pointer and refuse a nil or non-pointer one with `KindDecode`
   before sending anything. Generated messages are exposed only as type
-  aliases (`CollectionInfo`, `Neighbor`, `UploadRequest`, `DownloadResponse`),
+  aliases (`CollectionInfo`, `Neighbor`, `UploadRequest`),
   always by pointer.
 - **Idempotency keys**: when the caller gives none, every write generates one
   — `put_document:{collection}:<uuid>`, `delete_document:{collection}:<uuid>`,
@@ -121,8 +126,11 @@ documentation in English only. Do not edit generated output.
   `refreshForReplay`. Every streaming call first runs `refreshBeforeStream`,
   a pre-flight `TokenManager.EnsureFresh` with a five-second margin whose
   failure is a warning, never an error.
-- **Errors are `*Error`.** Public methods return `error` values that are
-  always `*Error` (or nil). For a new fallible case pick the right `Kind`, or
+- **Errors are `*Error`.** `Client` methods return `error` values that are
+  always `*Error` (or nil). The exceptions are deliberate: `Retry` returns
+  the operation's error, or a wrapper of the context error and the last
+  failure when ctx ends while it waits; the download reader's `Read` returns
+  `io.EOF` and an `fs.ErrClosed` wrapper, as an `io.Reader` must. For a new fallible case pick the right `Kind`, or
   add one, rather than returning a bare error — and keep the boundary between
   kinds: `KindConfig` for a configuration mistake, `KindConnection` for a
   failed dial or a closed client, `KindValidation` for a client-side rule on

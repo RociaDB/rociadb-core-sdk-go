@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -63,6 +64,7 @@ type Client struct {
 
 	tokens      *auth.TokenManager // nil when auth is disabled
 	stopRefresh func()
+	tokenHTTP   *http.Client // the identity provider's client; nil when auth is disabled
 
 	closed    atomic.Bool
 	closeOnce sync.Once
@@ -139,8 +141,9 @@ func New(ctx context.Context, opts ...Option) (*Client, error) {
 // Unix socket, a load-balancing configuration, or an in-process server in a
 // test. The host, TLS and keep-alive options are not applied (the connection
 // has already decided all of that); [WithHost] only labels the client in
-// [Client.String], which otherwise shows the connection's target.
-// Everything else is as in [New]: the timeouts and the file ceiling are
+// [Client.String], which otherwise shows the connection's target. Either
+// label is unvalidated, so user information, a query string and a fragment
+// are dropped from it before it is logged or shown. Everything else is as in [New]: the timeouts and the file ceiling are
 // validated, the request timeout and decode ceiling apply to every call, the
 // connect timeout bounds connecting to the identity provider, the first
 // token is fetched and the background refresh started.
@@ -153,6 +156,9 @@ func NewWithConn(ctx context.Context, conn *grpc.ClientConn, opts ...Option) (*C
 	if cfg.hostSet {
 		host = cfg.host
 	}
+	// Neither label is validated, so it is cleaned before it is logged or
+	// shown by String: it may carry user information or a query string.
+	host = connectionLabel(host)
 	cfg.logger.Debug("building rociadb client on a caller-supplied connection", "host", host, "auth_enabled", !cfg.authDisabled)
 	s, err := cfg.resolveTransport()
 	if err != nil {
@@ -163,6 +169,29 @@ func NewWithConn(ctx context.Context, conn *grpc.ClientConn, opts ...Option) (*C
 		return nil, err
 	}
 	return build(ctx, cfg, s, creds, conn, host)
+}
+
+// connectionLabel is target with anything that may hold a credential
+// removed: a query string, a fragment, and user information, which it
+// takes to be everything up to the last "@" of any "/"-separated segment
+// after the scheme (a gRPC target may carry it in its authority or in its
+// endpoint). It is only a label, so a "@" that belonged to a path costs
+// part of that path, never a secret.
+func connectionLabel(target string) string {
+	if i := strings.IndexAny(target, "?#"); i >= 0 {
+		target = target[:i]
+	}
+	scheme, rest := "", target
+	if i := strings.Index(target, "://"); i >= 0 {
+		scheme, rest = target[:i+len("://")], target[i+len("://"):]
+	}
+	segments := strings.Split(rest, "/")
+	for i, seg := range segments {
+		if at := strings.LastIndexByte(seg, '@'); at >= 0 {
+			segments[i] = seg[at+1:]
+		}
+	}
+	return scheme + strings.Join(segments, "/")
 }
 
 // waitReady connects conn and waits until it is ready. It fails as soon as
@@ -232,10 +261,13 @@ func build(ctx context.Context, cfg *config, s settings, creds *auth.Credentials
 	}
 
 	cfg.logger.Debug("initializing token manager", "host", host)
-	tokens, err := auth.NewTokenManager(ctx, tokenHTTPClient(s.connectTimeout), *creds, cfg.logger)
+	tokenHTTP := tokenHTTPClient(s.connectTimeout)
+	tokens, err := auth.NewTokenManager(ctx, tokenHTTP, *creds, cfg.logger)
 	if err != nil {
+		tokenHTTP.CloseIdleConnections()
 		return nil, authError("failed to initialize token manager", err)
 	}
+	c.tokenHTTP = tokenHTTP
 	cfg.logger.Debug("starting background token refresh", "host", host,
 		"refresh_interval_secs", int64(tokens.RefreshInterval()/time.Second))
 	c.tokens = tokens
@@ -285,6 +317,11 @@ func (c *Client) Close() error {
 		c.closed.Store(true)
 		if c.stopRefresh != nil {
 			c.stopRefresh()
+		}
+		if c.tokenHTTP != nil {
+			// The transport is this client's own: release its idle
+			// connections to the identity provider now, not 90 s later.
+			c.tokenHTTP.CloseIdleConnections()
 		}
 		if c.ownsConn {
 			if cerr := c.conn.Close(); cerr != nil {
@@ -480,12 +517,14 @@ func (c *Client) refreshForReplay(ctx context.Context, op string, err error) boo
 // less than five seconds of its lifetime is left, and carries on whatever
 // happens. A failure is logged as a warning, not returned: the cached token
 // may still be valid, and if it is not, the server's UNAUTHENTICATED reaches
-// the caller. With auth disabled it does nothing.
+// the caller. With auth disabled, or once ctx has ended, it does nothing:
+// a refresh that failed because the caller's ctx ended is no warning, since
+// the call itself reports the cancellation.
 func (c *Client) refreshBeforeStream(ctx context.Context, op string) {
-	if c.tokens == nil {
+	if c.tokens == nil || ctx.Err() != nil {
 		return
 	}
-	if err := c.tokens.EnsureFresh(ctx, streamingRefreshMargin); err != nil {
+	if err := c.tokens.EnsureFresh(ctx, streamingRefreshMargin); err != nil && ctx.Err() == nil {
 		c.logger.Warn("refreshing the auth token before a streaming RPC failed; continuing with the cached token",
 			"operation", op, "error", err.Error())
 	}

@@ -227,7 +227,9 @@ the connection is not applied — the host checks, `WithTLSConfig` and
 `WithKeepAlive` — and `NewWithConn` does not wait for it to be ready, so a
 connection that cannot connect fails on the first call instead. `WithHost`
 only labels the client in `Client.String`, which otherwise shows the
-connection's target. Everything else happens exactly as in `New`: both
+connection's target; either label is unvalidated, so user information, a
+query string and a fragment are dropped from it before it is logged or
+shown. Everything else happens exactly as in `New`: both
 timeouts and the file ceiling are validated, the request timeout and the
 decode ceiling apply to every call, the connect timeout bounds connecting to
 the identity provider, and the first token is fetched and the background

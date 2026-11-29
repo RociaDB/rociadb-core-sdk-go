@@ -243,11 +243,45 @@ func TestRefreshBeforeStreamFailureOnlyWarns(t *testing.T) {
 	idp.FailNext(1, 500)
 	c.refreshBeforeStream(context.Background(), downloadOp)
 	out := logs.String()
-	if !strings.Contains(out, "level=WARN") || !strings.Contains(out, "streaming") {
+	if !strings.Contains(out, `level=WARN msg="refreshing the auth token before a streaming RPC failed`) {
 		t.Fatalf("a failed pre-flight refresh must be a warning, got:\n%s", out)
 	}
 	if strings.Contains(out, idp.URL()) || strings.Contains(out, "stream-secret") || strings.Contains(out, "stream-client") {
 		t.Fatalf("the warning must not carry a credential, got:\n%s", out)
+	}
+}
+
+func TestRefreshBeforeStreamIsSilentOnAnEndedContext(t *testing.T) {
+	idp := testharness.NewIdP(t, testharness.WithExpiresIn(4))
+	s := testharness.NewServer(t)
+	c, logs := streamClient(t, s, idp)
+	before := idp.Requests()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	c.refreshBeforeStream(ctx, downloadOp)
+	if strings.Contains(logs.String(), "before a streaming RPC") {
+		t.Fatalf("a cancelled caller must not produce a warning, got:\n%s", logs.String())
+	}
+	if idp.Requests() != before {
+		t.Fatal("nothing may be fetched for a caller whose context already ended")
+	}
+}
+
+func TestDownloadAfterCloseSkipsThePreflightRefresh(t *testing.T) {
+	// Four seconds is inside the pre-flight margin, so an open client would
+	// refresh before opening the stream.
+	idp := testharness.NewIdP(t, testharness.WithExpiresIn(4))
+	s := testharness.NewServer(t)
+	c, _ := streamClient(t, s, idp)
+	_ = c.Close()
+	before := idp.Requests()
+	_, err := c.DownloadFileStream(context.Background(), "t", "b", "f")
+	wantKind(t, err, KindConnection)
+	if _, err := c.DownloadFile(context.Background(), "t", "b", "f"); err == nil {
+		t.Fatal("a closed client must refuse a download")
+	}
+	if idp.Requests() != before || s.CallCount(downloadMethod) != 0 {
+		t.Fatalf("a closed client must reach neither the identity provider (%d -> %d) nor the server", before, idp.Requests())
 	}
 }
 

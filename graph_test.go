@@ -7,6 +7,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"google.golang.org/grpc/codes"
+
 	"github.com/RociaDB/rociadb-core-sdk-go/v2/internal/pb"
 )
 
@@ -145,6 +147,28 @@ func TestForEachBoundedReturnsTheFirstError(t *testing.T) {
 	}
 	if calls.Load() >= 1000 {
 		t.Fatal("the loop was not abandoned")
+	}
+}
+
+// A batch the caller's ctx stopped before every item started reports the
+// cancellation the way every other call does: a KindStatus CANCELLED that
+// also wraps context.Canceled.
+func TestForEachBoundedWrapsTheCallersCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := forEachBounded(ctx, "failed to put node", 5, func(context.Context, int) error {
+		t.Error("nothing may start once the caller's ctx has ended")
+		return nil
+	})
+	var e *Error
+	if !errors.As(err, &e) || e.Kind != KindStatus {
+		t.Fatalf("err = %#v", err)
+	}
+	if code, _ := e.Code(); code != codes.Canceled {
+		t.Fatalf("code = %v", code)
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("errors.Is(err, context.Canceled) is false for %v", err)
 	}
 }
 

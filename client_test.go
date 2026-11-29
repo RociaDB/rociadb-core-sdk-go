@@ -708,13 +708,42 @@ func TestNewWithConnDoesNotClose(t *testing.T) {
 
 func TestNewWithConnSkipsHostValidation(t *testing.T) {
 	s := testharness.NewServer(t)
+	logger, logs := captureLogs()
 	c, err := rociadb.NewWithConn(context.Background(), rawConn(t, s.Addr()),
-		rociadb.WithHost("http://127.0.0.1:1/a/path?and=query"), rociadb.WithoutAuth())
+		rociadb.WithHost("http://user:hunter2@127.0.0.1:1/a/path?token=s3cr3t#frag"), rociadb.WithoutAuth(), rociadb.WithLogger(logger))
 	if err != nil {
 		t.Fatalf("NewWithConn must not validate the host: %v", err)
 	}
 	defer c.Close()
-	if got := c.String(); !strings.Contains(got, "http://127.0.0.1:1/a/path?and=query") || !strings.Contains(got, "auth_enabled: false") {
+	// The label is kept, but cleaned of anything that may be a credential.
+	if got := c.String(); got != `rociadb.Client{host: "http://127.0.0.1:1/a/path", auth_enabled: false}` {
+		t.Fatalf("String() = %q", got)
+	}
+	out := logs.String()
+	for _, secret := range []string{"hunter2", "user", "s3cr3t", "frag"} {
+		if strings.Contains(out, secret) {
+			t.Fatalf("the logs carry %q:\n%s", secret, out)
+		}
+	}
+	if !strings.Contains(out, "host=http://127.0.0.1:1/a/path") {
+		t.Fatalf("the cleaned label must still be logged:\n%s", out)
+	}
+}
+
+func TestNewWithConnCleansTheConnectionTarget(t *testing.T) {
+	s := testharness.NewServer(t)
+	cc, err := grpc.NewClient("passthrough:///user:hunter2@"+strings.TrimPrefix(s.Addr(), "http://"),
+		grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatalf("grpc.NewClient: %v", err)
+	}
+	t.Cleanup(func() { _ = cc.Close() })
+	c, err := rociadb.NewWithConn(context.Background(), cc, rociadb.WithoutAuth())
+	if err != nil {
+		t.Fatalf("NewWithConn: %v", err)
+	}
+	defer c.Close()
+	if got := c.String(); strings.Contains(got, "hunter2") || !strings.Contains(got, "passthrough:///127.0.0.1:") {
 		t.Fatalf("String() = %q", got)
 	}
 }

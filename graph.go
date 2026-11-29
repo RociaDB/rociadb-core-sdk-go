@@ -244,9 +244,10 @@ func nextPaginationCursor(seen map[string]struct{}, next string) (string, bool) 
 // in-flight calls see and launches nothing more; errors those calls return
 // because of that cancellation do not replace it. If the caller's ctx ends
 // before every index was started and no call failed, the result is its
-// cancellation, never a silent success.
-func forEachBounded(ctx context.Context, op string, n int, fn func(ctx context.Context, i int) error) error {
-	ctx, cancel := context.WithCancel(ctx)
+// cancellation, never a silent success, and wraps the caller's context
+// error as every other call's does.
+func forEachBounded(parent context.Context, op string, n int, fn func(ctx context.Context, i int) error) error {
+	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	var (
 		wg    sync.WaitGroup
@@ -288,7 +289,7 @@ func forEachBounded(ctx context.Context, op string, n int, fn func(ctx context.C
 		return first
 	}
 	if started < n {
-		return statusError(op, status.FromContextError(ctx.Err()).Err(), nil)
+		return streamStatusError(parent, op, status.FromContextError(parent.Err()).Err(), nil)
 	}
 	return nil
 }

@@ -1,6 +1,12 @@
 # Errors and retries
 
-Every failure a method returns is a `*rociadb.Error`. Reach it with
+Every failure a client method returns is a `*rociadb.Error`, with two
+exceptions. `Retry` returns the operation's own error, or, when the context
+ends while it waits between attempts, an error wrapping both the context
+error and the last failure. The `io.ReadCloser` that `DownloadFileStream`
+returns follows `io.Reader`: `Read` returns `io.EOF` at the end of the file
+and an error wrapping `fs.ErrClosed` after `Close`; any other `Read` failure
+is a `*rociadb.Error`. Reach it with
 `errors.As` and switch on its `Kind`, or use the `Is*` predicates, which do
 the `errors.As` for you. `Unwrap` returns the cause, so `errors.Is` sees
 through it to a wrapped `context.Canceled`, an `io.ErrNoProgress` or an
