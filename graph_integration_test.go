@@ -25,6 +25,8 @@ const (
 	neighborsInM  = "/rocia.v1.GraphService/NeighborsIn"
 	graphTenant   = "tenant-1"
 	graphName     = "catalog"
+	// batchCap is the documented number of batch calls in flight.
+	batchCap = 10
 )
 
 type nodeBody struct {
@@ -602,9 +604,12 @@ func TestAddEdgesConcurrencyCap(t *testing.T) {
 	}
 }
 
-// The batch must abandon the rest of its work once one item fails. With 64
-// items and a concurrency bound of 10, a batch that ran to completion would
-// have made 64 calls.
+// The batch must abandon the rest of its work once one item fails. The calls
+// are held until the first ten have arrived, so the failure lands while the
+// pool is full. A slot only frees when one of the nine healthy calls
+// finishes, and each free slot launches at most one more call before the
+// failure cancels the batch, so no more than 10+9 calls can ever be made.
+// A batch that ran to completion would make 64.
 func TestAddEdgesAbandonsTheBatchAfterAFailure(t *testing.T) {
 	const total = 64
 	s := testharness.NewServer(t)
@@ -614,25 +619,46 @@ func TestAddEdgesAbandonsTheBatchAfterAFailure(t *testing.T) {
 	for i := range edges {
 		edges[i] = rociadb.EdgeInput{EdgeID: fmt.Sprintf("e%d", i), From: "a", To: "a", Label: fmt.Sprintf("knows%d", i)}
 	}
+	release := s.Hold(addEdgeM)
+	defer release()
 	s.FailNext(addEdgeM, 1, codes.Internal, "boom")
-	err := c.AddEdges(context.Background(), graphTenant, graphName, edges)
-	if e := wantCode(t, err, codes.Internal); e == nil {
-		return
+	done := make(chan error, 1)
+	go func() { done <- c.AddEdges(context.Background(), graphTenant, graphName, edges) }()
+	waitForCalls(t, s, addEdgeM, 10)
+	release()
+	wantCode(t, <-done, codes.Internal)
+	if n := s.CallCount(addEdgeM); n > 2*batchCap-1 {
+		t.Fatalf("%d edges were attempted, the bound is %d", n, 2*batchCap-1)
 	}
-	if n := s.CallCount(addEdgeM); n >= total {
-		t.Fatalf("all %d edges were attempted", n)
+}
+
+// Edges sharing an id are one sequential group: a failure on the first stops
+// the group before its second call is ever sent.
+func TestAddEdgesStopsAGroupAtItsFirstFailure(t *testing.T) {
+	s := testharness.NewServer(t)
+	c := plainClient(t, s)
+	putNodes(t, c, "a")
+	edges := make([]rociadb.EdgeInput, 8)
+	for i := range edges {
+		edges[i] = rociadb.EdgeInput{EdgeID: "same", From: "a", To: "a", Label: fmt.Sprintf("l%d", i)}
+	}
+	s.FailNext(addEdgeM, 1, codes.Internal, "boom")
+	wantCode(t, c.AddEdges(context.Background(), graphTenant, graphName, edges), codes.Internal)
+	if n := s.CallCount(addEdgeM); n != 1 {
+		t.Fatalf("calls = %d, want exactly 1", n)
 	}
 }
 
 // The error returned is the first failure, not the cancellation it caused in
-// the calls still in flight.
+// the calls still in flight. Calls are held until ten have arrived; the same
+// 10+9 bound as for edges proves the rest of the batch was cancelled.
 func TestPutNodesReturnsTheFirstError(t *testing.T) {
 	s := testharness.NewServer(t)
 	c := plainClient(t, s)
 	release := s.Hold(putNodeM)
 	defer release()
 	s.FailNext(putNodeM, 1, codes.PermissionDenied, "no")
-	nodes := make([]rociadb.NodeInput, 20)
+	nodes := make([]rociadb.NodeInput, 64)
 	for i := range nodes {
 		nodes[i] = rociadb.NodeInput{NodeID: fmt.Sprintf("n:%02d", i), Value: i}
 	}
@@ -641,8 +667,8 @@ func TestPutNodesReturnsTheFirstError(t *testing.T) {
 	waitForCalls(t, s, putNodeM, 10)
 	release()
 	wantCode(t, <-done, codes.PermissionDenied)
-	if n := s.CallCount(putNodeM); n >= 20 {
-		t.Fatalf("all %d nodes were attempted", n)
+	if n := s.CallCount(putNodeM); n > 2*batchCap-1 {
+		t.Fatalf("%d nodes were attempted, the bound is %d", n, 2*batchCap-1)
 	}
 }
 
