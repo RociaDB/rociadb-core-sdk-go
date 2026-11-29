@@ -3,17 +3,15 @@ package rociadb
 import (
 	"crypto/rand"
 	"encoding/hex"
-	"fmt"
 )
 
 // newUUID returns a random (version 4) UUID in lowercase hyphenated form.
 func newUUID() string {
 	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		// crypto/rand does not fail on supported platforms; a broken entropy
-		// source leaves no safe way to mint an idempotency key.
-		panic(fmt.Sprintf("rociadb: reading random bytes: %v", err))
-	}
+	// Since Go 1.24 crypto/rand.Read is documented never to return an error;
+	// it terminates the program irrecoverably instead, so the error is
+	// ignored.
+	_, _ = rand.Read(b[:])
 	b[6] = b[6]&0x0f | 0x40
 	b[8] = b[8]&0x3f | 0x80
 	var out [36]byte

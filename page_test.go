@@ -57,17 +57,3 @@ func TestEmptyCursorOmitted(t *testing.T) {
 		t.Fatalf("nextCursor = %q", got)
 	}
 }
-
-func TestNonEmpty(t *testing.T) {
-	if err := nonEmpty("tenant_id", "t"); err != nil {
-		t.Fatal(err)
-	}
-	err := nonEmpty("tenant_id", "")
-	var e *Error
-	if !errors.As(err, &e) || e.Kind != KindValidation {
-		t.Fatalf("err = %v, want validation error", err)
-	}
-	if !strings.Contains(e.Message, "tenant_id") {
-		t.Fatalf("message %q does not name the argument", e.Message)
-	}
-}

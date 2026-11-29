@@ -42,11 +42,3 @@ func nextCursor(resp *pb.PageResponse) string {
 	}
 	return resp.NextCursor
 }
-
-// nonEmpty refuses an empty required string argument, naming it in the error.
-func nonEmpty(name, value string) error {
-	if value == "" {
-		return validationError(name + " must not be empty")
-	}
-	return nil
-}
