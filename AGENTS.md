@@ -43,6 +43,23 @@ This repository holds the Go client for RociaDB's gRPC services, module
 
 Run all of them before submitting changes.
 
+## Continuous integration
+
+`.github/workflows/ci.yml` runs on every push to `main` and every pull request,
+on GitHub-hosted `ubuntu-latest` runners with `contents: read` permissions;
+a newer run cancels a superseded one. One job per command above:
+
+- `fmt`, `vet`, `staticcheck` — formatting and static analysis.
+- `test` — `go test -race ./...` on Go `1.24.x` (the floor in `go.mod`) and on
+  `stable`.
+- `govulncheck` — known vulnerabilities in the dependencies and the toolchain.
+- `generated` — `scripts/generate.sh`, then `git diff --exit-code internal/pb`.
+- `proto-contract` — `scripts/check-proto.sh`.
+- `mod-tidy` — `go mod tidy`, then `git diff --exit-code go.mod go.sum`.
+
+Keep the jobs on hosted runners: this repository accepts forks, and the tests
+run repository code.
+
 **Go 1.24 is the floor.** `go.mod` says `go 1.24.0` and has no `toolchain`
 line. Keep every requirement at the lowest version that works, and do not use
 a standard-library API added after Go 1.24. That is why `google.golang.org/grpc`

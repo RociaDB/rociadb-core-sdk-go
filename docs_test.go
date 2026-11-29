@@ -9,6 +9,7 @@ import (
 	"go/parser"
 	"go/token"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -31,6 +32,13 @@ var markdownFiles = []string{
 	"docs/transport.md",
 }
 
+// isGo reports whether a fence language is Go: lowercased and split on commas,
+// its first word is "go" or "golang" (so "Go", "go,no_run" and "golang" count).
+func isGo(lang string) bool {
+	first, _, _ := strings.Cut(strings.ToLower(lang), ",")
+	return first == "go" || first == "golang"
+}
+
 // exampleTag marks the Go block that follows it as the body of the named
 // Example function in example_test.go.
 var exampleTag = regexp.MustCompile(`^<!--\s*example:\s*(Example\w*)\s*-->$`)
@@ -50,16 +58,28 @@ type fence struct {
 // name its language, so that no block is Go by accident.
 func TestMarkdownExamples(t *testing.T) {
 	examples := exampleBodies(t, "example_test.go")
+	checkedGuides(t)
 	for _, path := range markdownFiles {
 		t.Run(path, func(t *testing.T) {
 			fences := markdownFences(t, path)
+			if path == "README.md" {
+				goBlocks := 0
+				for _, f := range fences {
+					if isGo(f.lang) {
+						goBlocks++
+					}
+				}
+				if goBlocks == 0 {
+					t.Errorf("%s has no checked Go block", path)
+				}
+			}
 			for _, f := range fences {
 				switch {
 				case f.lang == "":
 					t.Errorf("%s:%d: code block has no language", path, f.line)
-				case f.lang == "go" && f.tag == "":
+				case isGo(f.lang) && f.tag == "":
 					t.Errorf("%s:%d: Go block has no <!-- example: ExampleName --> tag above it", path, f.line)
-				case f.lang == "go":
+				case isGo(f.lang):
 					want, ok := examples[f.tag]
 					if !ok {
 						t.Errorf("%s:%d: %s does not exist in example_test.go", path, f.line, f.tag)
@@ -79,6 +99,25 @@ func TestMarkdownExamples(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// checkedGuides fails for any Markdown file under docs/ that markdownFiles does
+// not list, so a new guide cannot ship with unchecked code blocks.
+func checkedGuides(t *testing.T) {
+	t.Helper()
+	listed := map[string]bool{}
+	for _, path := range markdownFiles {
+		listed[path] = true
+	}
+	guides, err := filepath.Glob("docs/*.md")
+	if err != nil {
+		t.Fatalf("glob docs/*.md: %v", err)
+	}
+	for _, guide := range guides {
+		if !listed[filepath.ToSlash(guide)] {
+			t.Errorf("%s is not in markdownFiles, so its code blocks are not checked", guide)
+		}
 	}
 }
 
@@ -119,6 +158,10 @@ func markdownFences(t *testing.T, path string) []fence {
 				t.Errorf("%s:%d: example tag %s is not followed by a code block", path, tagLine, tag)
 			}
 			tag, tagLine = m[1], n
+			continue
+		}
+		if strings.HasPrefix(trimmed, "~~~") {
+			t.Errorf("%s:%d: use ``` fences, ~~~ fences are not checked", path, n)
 			continue
 		}
 		if info, ok := strings.CutPrefix(trimmed, "```"); ok {
