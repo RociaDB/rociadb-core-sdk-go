@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 The first release of the Go client, at the 2.0 feature set: every one of the
 23 RPCs of the rocia-db 1.0.0 contract, behind one `*rociadb.Client`. The
 module path is `github.com/RociaDB/rociadb-core-sdk-go/v2`, and it needs Go
-1.24 or later.
+1.26 or later.
 
 ### Added
 

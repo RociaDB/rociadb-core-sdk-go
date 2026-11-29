@@ -23,7 +23,7 @@ listings, and caller-supplied file dates.
 go get github.com/RociaDB/rociadb-core-sdk-go/v2
 ```
 
-It needs **Go 1.24** or later, and nothing else: no `protoc`, no C compiler.
+It needs **Go 1.26** or later, and nothing else: no `protoc`, no C compiler.
 The only direct dependencies are `google.golang.org/grpc` and
 `google.golang.org/protobuf`.
 

@@ -38,7 +38,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: stable
-      - run: go run honnef.co/go/tools/cmd/staticcheck@2025.1.1 ./...
+      - run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
 
   test:
     name: test (Go ${{ matrix.go }})
@@ -46,8 +46,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 1.24.x is the floor declared in go.mod; stable is the latest release.
-        go: ["1.24.x", stable]
+        # 1.26.x is the floor declared in go.mod; stable is the latest release.
+        go: ["1.26.x", stable]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -62,7 +62,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: stable
-      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...
+      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
 
   generated:
     runs-on: ubuntu-latest

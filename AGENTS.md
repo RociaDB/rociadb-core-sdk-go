@@ -29,10 +29,10 @@ This repository holds the Go client for RociaDB's gRPC services, module
 
 - `gofmt -l .` must print nothing; `gofmt -w .` fixes it.
 - `go vet ./...`
-- `go run honnef.co/go/tools/cmd/staticcheck@2025.1.1 ./...`
+- `go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...`
 - `go test -race ./...` runs the unit and integration tests, compiles every
   `Example`, and checks the Markdown code against them.
-- `go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...`
+- `go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...`
 - `scripts/generate.sh && git diff --exit-code internal/pb` — the generated
   code is what the pinned tools produce from the contract.
 - `go mod tidy && git diff --exit-code go.mod go.sum` — the module files are
@@ -50,7 +50,7 @@ on GitHub-hosted `ubuntu-latest` runners with `contents: read` permissions;
 a newer run cancels a superseded one. One job per command above:
 
 - `fmt`, `vet`, `staticcheck` — formatting and static analysis.
-- `test` — `go test -race ./...` on Go `1.24.x` (the floor in `go.mod`) and on
+- `test` — `go test -race ./...` on Go `1.26.x` (the floor in `go.mod`) and on
   `stable`.
 - `govulncheck` — known vulnerabilities in the dependencies and the toolchain.
 - `generated` — `scripts/generate.sh`, then `git diff --exit-code internal/pb`.
@@ -60,13 +60,13 @@ a newer run cancels a superseded one. One job per command above:
 Keep the jobs on hosted runners: this repository accepts forks, and the tests
 run repository code.
 
-**Go 1.24 is the floor.** `go.mod` says `go 1.24.0` and has no `toolchain`
-line. Keep every requirement at the lowest version that works, and do not use
-a standard-library API added after Go 1.24. That is why `google.golang.org/grpc`
-stays at **v1.80.0**: it is the newest release whose own floor is Go 1.24, and
-raising it would raise the floor for every consumer. `google.golang.org/protobuf`
-v1.36.11 is what grpc v1.80.0 itself requires. The only direct dependencies are
-those two modules: no UUID, OAuth2, assertion or mocking library.
+**Go 1.26 is the floor.** `go.mod` says `go 1.26.0` and has no `toolchain`
+line. The floor is the oldest Go release still supported upstream; do not use
+a standard-library API added after it. Dependency requirements are raised
+when a security fix needs it: `govulncheck` must stay clean, and raising a
+requirement may raise the floor. The only direct dependencies are
+`google.golang.org/grpc` and `google.golang.org/protobuf`: no UUID, OAuth2,
+assertion or mocking library.
 
 **Code generation needs Go only.** `scripts/generate.sh` installs pinned
 copies of `buf` (v1.50.0), `protoc-gen-go` (v1.36.10) and `protoc-gen-go-grpc`
