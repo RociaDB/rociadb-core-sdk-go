@@ -20,8 +20,10 @@ const (
 	// KindConfig is a configuration mistake, detected when the client is
 	// built. Nothing was sent; fix the configuration.
 	KindConfig
-	// KindConnection is a dial or transport failure against a usable
-	// configuration.
+	// KindConnection is a failure to connect while building the client
+	// against a usable configuration, or a call made after Close. A
+	// transport failure on a built client is a KindStatus with code
+	// UNAVAILABLE instead.
 	KindConnection
 	// KindAuth is a failure to obtain or refresh an access token.
 	KindAuth
@@ -134,12 +136,15 @@ func causeText(err error) string {
 func (e *Error) Unwrap() error { return e.Err }
 
 // Status returns the gRPC status of a [KindStatus] error, and nil for every
-// other kind.
+// other kind or when the cause is not a gRPC status.
 func (e *Error) Status() *status.Status {
 	if e.Kind != KindStatus || e.Err == nil {
 		return nil
 	}
-	st, _ := status.FromError(e.Err)
+	st, ok := status.FromError(e.Err)
+	if !ok {
+		return nil
+	}
 	return st
 }
 

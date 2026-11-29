@@ -42,3 +42,11 @@ func nextCursor(resp *pb.PageResponse) string {
 	}
 	return resp.NextCursor
 }
+
+// effectiveLimit is the page size a listing asks for, for its debug line.
+func effectiveLimit(limit *uint32) uint32 {
+	if limit == nil {
+		return defaultPageSize
+	}
+	return *limit
+}

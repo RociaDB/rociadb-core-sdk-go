@@ -184,3 +184,16 @@ func TestReasonEmptyWithoutTrailer(t *testing.T) {
 		t.Fatalf("non-status Reason() = %q", r)
 	}
 }
+
+func TestStatusIsNilForACauseThatIsNotAStatus(t *testing.T) {
+	e := statusError("op", errors.New("not a gRPC status"), nil)
+	if e.Status() != nil {
+		t.Fatalf("Status() = %v, want nil", e.Status())
+	}
+	if c, ok := e.Code(); ok || c != codes.OK {
+		t.Fatalf("Code() = %v, %v, want OK, false", c, ok)
+	}
+	if IsUnauthenticated(e) {
+		t.Fatal("a cause that is not a status matches no code")
+	}
+}
