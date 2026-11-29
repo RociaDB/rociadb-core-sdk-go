@@ -1045,3 +1045,54 @@ func TestDebugLogsNeverCarryCredentials(t *testing.T) {
 		}
 	}
 }
+
+func TestCallerCancelSatisfiesContextCanceled(t *testing.T) {
+	s := testharness.NewServer(t)
+	c := plainClient(t, s)
+	release := s.Hold(listTenants)
+	defer release()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.ListTenants(ctx, nil, "")
+		done <- err
+	}()
+	for s.CallCount(listTenants) == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		wantCode(t, err, codes.Canceled)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("a call the caller cancelled must satisfy errors.Is(context.Canceled): %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("cancelling the caller's context must end the call")
+	}
+}
+
+func TestCallerDeadlineSatisfiesContextDeadlineExceeded(t *testing.T) {
+	s := testharness.NewServer(t)
+	c := plainClient(t, s)
+	release := s.Hold(listTenants)
+	defer release()
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	_, err := c.ListTenants(ctx, nil, "")
+	wantCode(t, err, codes.DeadlineExceeded)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("a call that hit the caller's deadline must satisfy errors.Is(context.DeadlineExceeded): %v", err)
+	}
+}
+
+func TestRequestTimeoutDoesNotSatisfyAContextError(t *testing.T) {
+	s := testharness.NewServer(t)
+	s.Delay(listTenants, 200*time.Millisecond)
+	c := plainClient(t, s, rociadb.WithRequestTimeout(50*time.Millisecond))
+	_, err := c.ListTenants(context.Background(), nil, "")
+	wantCode(t, err, codes.DeadlineExceeded)
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		t.Fatalf("the SDK's own request timeout is not the caller's context ending: %v", err)
+	}
+}

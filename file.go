@@ -990,10 +990,10 @@ func (c *Client) DeleteFile(ctx context.Context, tenantID, bucket, fileName stri
 	return err
 }
 
-// streamStatusError is [statusError] for a streaming call, which also wraps
-// ctx's error when ctx has ended and the status is the CANCELLED or
-// DEADLINE_EXCEEDED that ending produced, so errors.Is(err,
-// context.Canceled) holds for a transfer the caller cancelled.
+// streamStatusError is [statusError] for a streaming or unary call, which
+// also wraps ctx's error when ctx has ended and the status is the CANCELLED
+// or DEADLINE_EXCEEDED that ending produced, so errors.Is(err,
+// context.Canceled) holds for a call the caller cancelled.
 func streamStatusError(ctx context.Context, op string, err error, trailer metadata.MD) error {
 	return withContextCause(ctx, statusError(op, err, trailer))
 }

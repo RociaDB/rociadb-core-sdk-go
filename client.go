@@ -376,7 +376,12 @@ func unary[Req, Resp any](c *Client, ctx context.Context, op string, req Req, ca
 }
 
 // attemptUnary is one attempt of a unary RPC under the request timeout.
+//
+// A CANCELLED or DEADLINE_EXCEEDED status that follows the caller's ctx
+// ending also satisfies errors.Is against the context's error; the SDK's own
+// request timeout does not, because the caller's context has not ended.
 func attemptUnary[Req, Resp any](c *Client, ctx context.Context, op string, req Req, call func(context.Context, Req, ...grpc.CallOption) (Resp, error)) (Resp, error) {
+	callerCtx := ctx
 	if c.requestTimeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, c.requestTimeout)
@@ -386,7 +391,7 @@ func attemptUnary[Req, Resp any](c *Client, ctx context.Context, op string, req 
 	resp, err := call(ctx, req, append(c.callOptions(), grpc.Trailer(&trailer))...)
 	if err != nil {
 		var zero Resp
-		return zero, statusError(op, err, trailer)
+		return zero, streamStatusError(callerCtx, op, err, trailer)
 	}
 	return resp, nil
 }
