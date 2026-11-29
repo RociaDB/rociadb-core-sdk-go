@@ -3,6 +3,7 @@ package testharness
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -71,6 +72,7 @@ type downloadFailure struct {
 type faults struct {
 	failures       map[string][]failure
 	delays         map[string]time.Duration
+	holds          map[string]chan struct{}
 	chunkDelay     time.Duration
 	accepted       map[string]bool // nil accepts anything, including no header
 	downloadFail   *downloadFailure
@@ -107,6 +109,29 @@ func (s *Server) Delay(method string, d time.Duration) {
 		return
 	}
 	s.st.faults.delays[method] = d
+}
+
+// Hold makes every later call of method wait, after its delay and before
+// its scripted failure or handler, until release is called or the caller's
+// context ends. A held call counts as in flight, so a test can wait for
+// [Server.CallCount] to reach n and then assert on [Server.MaxInFlight]
+// without depending on timing. release is idempotent.
+func (s *Server) Hold(method string) (release func()) {
+	gate := make(chan struct{})
+	s.st.mu.Lock()
+	s.st.faults.holds[method] = gate
+	s.st.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.st.mu.Lock()
+			if s.st.faults.holds[method] == gate {
+				delete(s.st.faults.holds, method)
+			}
+			s.st.mu.Unlock()
+			close(gate)
+		})
+	}
 }
 
 // DelayDownloadChunks makes every later Download sleep for d before sending
@@ -177,10 +202,18 @@ func (st *state) gate(ctx context.Context, method, auth string) error {
 		st.faults.failures[method] = q[1:]
 	}
 	delay := st.faults.delays[method]
+	hold := st.faults.holds[method]
 	st.mu.Unlock()
 
 	if err := sleep(ctx, delay); err != nil {
 		return err
+	}
+	if hold != nil {
+		select {
+		case <-hold:
+		case <-ctx.Done():
+			return status.FromContextError(ctx.Err()).Err()
+		}
 	}
 	if fail != nil {
 		return &rpcError{code: fail.code, msg: fail.msg, reason: fail.reason}

@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -119,6 +121,7 @@ func newState() *state {
 		faults: faults{
 			failures: map[string][]failure{},
 			delays:   map[string]time.Duration{},
+			holds:    map[string]chan struct{}{},
 		},
 		rec: recorder{calls: map[string]int{}, inFlight: map[string]int{}, peak: map[string]int{}},
 	}
@@ -301,11 +304,77 @@ func paginateDocs(docs []entry[docEntry], page *pb.PageRequest) (ids []string, b
 
 // decode decodes JSON, or returns nil (JSON null) when it is not JSON.
 func decode(b []byte) any {
-	var v any
-	if json.Unmarshal(b, &v) != nil {
+	v, err := decodeJSON(b)
+	if err != nil {
 		return nil
 	}
 	return v
+}
+
+// decodeJSON decodes one JSON value, keeping each number's kind the way the
+// server's JSON model does: a non-negative integer literal becomes a uint64,
+// a negative one an int64, and anything else (a fraction, an exponent, an
+// integer too large for 64 bits) a float64. Values of different kinds are
+// never equal, so 1 and 1.0 differ while 1.0 and 1.00 do not, and two large
+// integers stay distinct.
+func decodeJSON(b []byte) (any, error) {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, err
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return nil, errors.New("trailing data after the JSON value")
+	}
+	return normalizeNumbers(v)
+}
+
+// normalizeNumbers replaces every json.Number in v with its typed value.
+func normalizeNumbers(v any) (any, error) {
+	switch x := v.(type) {
+	case json.Number:
+		lit := x.String()
+		if !strings.ContainsAny(lit, ".eE") {
+			if u, err := strconv.ParseUint(lit, 10, 64); err == nil {
+				return u, nil
+			}
+			if i, err := strconv.ParseInt(lit, 10, 64); err == nil {
+				return i, nil
+			}
+		}
+		return strconv.ParseFloat(lit, 64)
+	case []any:
+		for i := range x {
+			n, err := normalizeNumbers(x[i])
+			if err != nil {
+				return nil, err
+			}
+			x[i] = n
+		}
+	case map[string]any:
+		for k := range x {
+			n, err := normalizeNumbers(x[k])
+			if err != nil {
+				return nil, err
+			}
+			x[k] = n
+		}
+	}
+	return v, nil
+}
+
+// asFloat is a decoded number as a float64, and whether v is a number.
+func asFloat(v any) (float64, bool) {
+	switch x := v.(type) {
+	case uint64:
+		return float64(x), true
+	case int64:
+		return float64(x), true
+	case float64:
+		return x, true
+	}
+	return 0, false
 }
 
 // field is the top-level field name of a decoded document, and whether it
@@ -323,11 +392,12 @@ func field(doc any, name string) (any, bool) {
 // numerically, strings and booleans naturally, anything else by its encoded
 // form.
 func compareJSON(a, b any) int {
-	switch x := a.(type) {
-	case float64:
-		if y, ok := b.(float64); ok {
+	if x, ok := asFloat(a); ok {
+		if y, ok := asFloat(b); ok {
 			return cmp.Compare(x, y)
 		}
+	}
+	switch x := a.(type) {
 	case string:
 		if y, ok := b.(string); ok {
 			return strings.Compare(x, y)
@@ -381,12 +451,9 @@ func matchesFilter(doc any, f *pb.QueryFilter) (bool, error) {
 	}
 }
 
-// jsonEqual reports whether two decoded JSON values are equal.
-func jsonEqual(a, b any) bool {
-	ea, errA := json.Marshal(a)
-	eb, errB := json.Marshal(b)
-	return errA == nil && errB == nil && bytes.Equal(ea, eb)
-}
+// jsonEqual reports whether two values from [decodeJSON] are equal:
+// structurally, with numbers of different kinds never equal.
+func jsonEqual(a, b any) bool { return reflect.DeepEqual(a, b) }
 
 // ---------------------------------------------------------------------------
 // DocumentService
@@ -457,8 +524,8 @@ func (st *state) docsOf(tenant, collection string, keep func(any) bool) []entry[
 }
 
 func (d documentService) FindByField(_ context.Context, r *pb.FindByFieldRequest) (*pb.FindByFieldResponse, error) {
-	var wanted any
-	if err := json.Unmarshal(r.ValueJson, &wanted); err != nil {
+	wanted, err := decodeJSON(r.ValueJson)
+	if err != nil {
 		return nil, serverError(codes.InvalidArgument, "value_json is not JSON: %v", err)
 	}
 	d.st.mu.Lock()
@@ -783,7 +850,6 @@ func (f fileService) Upload(stream grpc.ClientStreamingServer[pb.UploadRequest, 
 	// its bytes is still rejected, and before tick, because an absorbed
 	// replay performs no write and must not advance the clock.
 	st.mu.Lock()
-	defer st.mu.Unlock()
 	if !st.absorbs(m) {
 		now := st.tick()
 		st.tenants[head.TenantId] = true
@@ -811,6 +877,7 @@ func (f fileService) Upload(stream grpc.ClientStreamingServer[pb.UploadRequest, 
 		}
 		st.markApplied(m)
 	}
+	st.mu.Unlock()
 	return stream.SendAndClose(&emptypb.Empty{})
 }
 

@@ -190,7 +190,8 @@ func TestDelayHonoursDeadline(t *testing.T) {
 func TestMaxInFlight(t *testing.T) {
 	s := NewServer(t)
 	docs := pb.NewDocumentServiceClient(conn(t, s))
-	s.Delay(putDoc, 100*time.Millisecond)
+	release := s.Hold(putDoc)
+	defer release()
 	var wg sync.WaitGroup
 	for i := 0; i < 4; i++ {
 		wg.Add(1)
@@ -201,6 +202,19 @@ func TestMaxInFlight(t *testing.T) {
 			}
 		}()
 	}
+	// Every call is parked in the server until released, so once all four
+	// have arrived they are all in flight at once.
+	deadline := time.Now().Add(10 * time.Second)
+	for s.CallCount(putDoc) < 4 {
+		if time.Now().After(deadline) {
+			t.Fatalf("only %d calls arrived", s.CallCount(putDoc))
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if got := s.MaxInFlight(putDoc); got != 4 {
+		t.Fatalf("MaxInFlight while held = %d, want 4", got)
+	}
+	release()
 	wg.Wait()
 	if got := s.MaxInFlight(putDoc); got != 4 {
 		t.Fatalf("MaxInFlight = %d, want 4", got)
@@ -208,8 +222,69 @@ func TestMaxInFlight(t *testing.T) {
 	if got := s.MaxInFlight(getDoc); got != 0 {
 		t.Fatalf("MaxInFlight(GetDoc) = %d, want 0", got)
 	}
-	if got := s.CallCount(putDoc); got != 4 {
-		t.Fatalf("CallCount = %d", got)
+}
+
+func TestHoldHonoursDeadline(t *testing.T) {
+	s := NewServer(t)
+	docs := pb.NewDocumentServiceClient(conn(t, s))
+	defer s.Hold(getDoc)()
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	_, err := docs.GetDoc(ctx, &pb.GetDocRequest{})
+	wantCode(t, err, codes.DeadlineExceeded)
+}
+
+func TestJSONNumberKinds(t *testing.T) {
+	s := NewServer(t)
+	docs := pb.NewDocumentServiceClient(conn(t, s))
+	ctx := context.Background()
+	for _, d := range []struct{ id, json string }{
+		{"int", `{"n":1}`},
+		{"float", `{"n":1.0}`},
+		{"big1", `{"n":9007199254740993}`},
+		{"big2", `{"n":9007199254740992}`},
+		{"neg", `{"n":-1}`},
+		{"arr", `{"n":[1,2.5]}`},
+	} {
+		if _, err := docs.PutDoc(ctx, &pb.PutDocRequest{TenantId: "t", Collection: "c", Id: d.id, Json: []byte(d.json)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	find := func(value string) string {
+		t.Helper()
+		r, err := docs.FindByField(ctx, &pb.FindByFieldRequest{TenantId: "t", Collection: "c", Field: "n", ValueJson: []byte(value)})
+		if err != nil {
+			t.Fatalf("FindByField(%s): %v", value, err)
+		}
+		return strings.Join(r.Ids, ",")
+	}
+	for value, want := range map[string]string{
+		`1`:                "int",
+		`1.0`:              "float",
+		`1.00`:             "float",
+		`1e0`:              "float",
+		`-1`:               "neg",
+		`9007199254740993`: "big1",
+		`9007199254740992`: "big2",
+		`[1,2.5]`:          "arr",
+		`[1.0,2.5]`:        "",
+	} {
+		if got := find(value); got != want {
+			t.Errorf("FindByField(%s) = %q, want %q", value, got, want)
+		}
+	}
+	_, err := docs.FindByField(ctx, &pb.FindByFieldRequest{TenantId: "t", Collection: "c", Field: "n", ValueJson: []byte(`1 2`)})
+	wantCode(t, err, codes.InvalidArgument)
+
+	// IN follows the same rule; sorting still compares numbers numerically
+	// across kinds.
+	q, err := docs.QueryDoc(ctx, &pb.QueryDocRequest{
+		TenantId: "t", Collection: "c",
+		Filters: []*pb.QueryFilter{{Field: "n", Operator: pb.QueryOperator_QUERY_OPERATOR_IN, ValuesJson: [][]byte{[]byte(`1`), []byte(`-1`), []byte(`9007199254740993`)}}},
+		Sort:    []*pb.QuerySort{{Field: "n", Direction: pb.SortDirection_SORT_DIRECTION_ASC}},
+	})
+	if err != nil || strings.Join(q.Ids, ",") != "neg,int,big1" {
+		t.Fatalf("QueryDoc = %v, %v", q, err)
 	}
 }
 

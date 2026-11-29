@@ -63,6 +63,7 @@
 //     calls of one RPC to fail before they start.
 //   - [Server.Delay] makes one RPC sleep before answering;
 //     [Server.DelayDownloadChunks] delays each message of a Download stream.
+//   - [Server.Hold] parks every call of one RPC until released.
 //   - [Server.RequireToken] rejects any bearer token outside a set with
 //     UNAUTHENTICATED.
 //   - [Server.FailDownloadAfterChunks] tears a Download part-way through, and
