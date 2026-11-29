@@ -5,8 +5,8 @@ import (
 	"errors"
 	"fmt"
 
-	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
 
@@ -93,6 +93,10 @@ type Error struct {
 	// ActualChecksum is the digest of the bytes received
 	// ([KindChecksumMismatch]).
 	ActualChecksum []byte
+
+	// trailer is the trailing metadata of a failed call, which carries the
+	// server's "reason" value.
+	trailer metadata.MD
 }
 
 // Error implements the error interface.
@@ -149,17 +153,34 @@ func (e *Error) Code() (codes.Code, bool) {
 	return st.Code(), true
 }
 
-// Reason returns the Reason of the google.rpc.ErrorInfo detail the server
-// attached to a [KindStatus] error, or "" when there is none.
+// Reason returns the server's "reason" trailing metadata for a [KindStatus]
+// error, or "" when the status carried none (always the case for a
+// DEADLINE_EXCEEDED produced by the client's own request timeout) or for any
+// other kind.
+//
+// For most errors it is the snake_case name of the gRPC code returned
+// alongside it (invalid_argument, not_found, already_exists,
+// permission_denied, unauthenticated, internal), so branching on Reason
+// partitions errors no differently than branching on [Error.Code] or the Is*
+// predicates. ABORTED carries "conflict" rather than "aborted"; the naming
+// carries no extra meaning.
+//
+// Three codes are different: the code says what kind of refusal it is, and
+// only the reason says why, which decides what to do next.
+//
+//	Code                  Reason                                          Replay?
+//	FAILED_PRECONDITION   tenant_purging                                  no: the tenant is being erased
+//	FAILED_PRECONDITION   installation_purging, installation_purged       no: the installation is being decommissioned, on every node
+//	RESOURCE_EXHAUSTED    storage_quota_exceeded                          not as is: free space first
+//	RESOURCE_EXHAUSTED    disk_full                                       not as is: an operator has to add space
+//	UNAVAILABLE           write_timeout, storage_unavailable              yes, spaced, with the same request ID: the write may have landed
+//	UNAVAILABLE           purge_marks_stale                               yes, spaced, here or on another node
 func (e *Error) Reason() string {
-	st := e.Status()
-	if st == nil {
+	if e.Kind != KindStatus {
 		return ""
 	}
-	for _, d := range st.Details() {
-		if info, ok := d.(*errdetails.ErrorInfo); ok {
-			return info.GetReason()
-		}
+	if v := e.trailer.Get("reason"); len(v) > 0 {
+		return v[0]
 	}
 	return ""
 }
@@ -198,8 +219,8 @@ func IsAlreadyExists(err error) bool { return hasCode(err, codes.AlreadyExists) 
 // code worth retrying on any call.
 func IsAborted(err error) bool { return hasCode(err, codes.Aborted) }
 
-func statusError(op string, err error) *Error {
-	return &Error{Kind: KindStatus, Op: op, Err: err}
+func statusError(op string, err error, trailer metadata.MD) *Error {
+	return &Error{Kind: KindStatus, Op: op, Err: err, trailer: trailer}
 }
 
 func configError(msg string, cause error) *Error {

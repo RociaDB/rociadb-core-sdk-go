@@ -6,13 +6,13 @@ import (
 	"io"
 	"testing"
 
-	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
 
 func TestStatusErrorMessage(t *testing.T) {
-	e := statusError("failed to get document", status.Error(codes.NotFound, "missing"))
+	e := statusError("failed to get document", status.Error(codes.NotFound, "missing"), nil)
 	want := "failed to get document: rpc error: code = NotFound desc = missing"
 	if e.Error() != want {
 		t.Fatalf("got %q, want %q", e.Error(), want)
@@ -23,7 +23,7 @@ func TestStatusErrorMessage(t *testing.T) {
 }
 
 func TestStatusAccessors(t *testing.T) {
-	e := statusError("op", status.Error(codes.Aborted, "x"))
+	e := statusError("op", status.Error(codes.Aborted, "x"), nil)
 	if c, ok := e.Code(); !ok || c != codes.Aborted {
 		t.Fatalf("Code() = %v, %v", c, ok)
 	}
@@ -142,7 +142,7 @@ func TestPredicates(t *testing.T) {
 	}
 	for code, pred := range preds {
 		for other := range preds {
-			err := statusError("op", status.Error(other, "x"))
+			err := statusError("op", status.Error(other, "x"), nil)
 			if got := pred(err); got != (other == code) {
 				t.Errorf("predicate for %v on %v = %v", code, other, got)
 			}
@@ -154,7 +154,7 @@ func TestPredicates(t *testing.T) {
 }
 
 func TestPredicatesThroughWrapping(t *testing.T) {
-	e := statusError("op", status.Error(codes.NotFound, "x"))
+	e := statusError("op", status.Error(codes.NotFound, "x"), nil)
 	wrapped := fmt.Errorf("x: %w", e)
 	if !IsNotFound(wrapped) || IsAborted(wrapped) {
 		t.Fatal("predicates must see through wrapping")
@@ -165,16 +165,22 @@ func TestPredicatesThroughWrapping(t *testing.T) {
 	}
 }
 
-func TestReasonFromErrorInfo(t *testing.T) {
-	st, err := status.New(codes.PermissionDenied, "no").WithDetails(&errdetails.ErrorInfo{Reason: "SCOPE_MISSING"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	e := statusError("op", st.Err())
-	if e.Reason() != "SCOPE_MISSING" {
+func TestReasonFromTrailer(t *testing.T) {
+	md := metadata.Pairs("reason", "tenant_purging", "reason", "other")
+	e := statusError("op", status.Error(codes.FailedPrecondition, "x"), md)
+	if e.Reason() != "tenant_purging" {
 		t.Fatalf("Reason() = %q", e.Reason())
 	}
-	if r := statusError("op", status.Error(codes.NotFound, "x")).Reason(); r != "" {
-		t.Fatalf("Reason() without details = %q", r)
+}
+
+func TestReasonEmptyWithoutTrailer(t *testing.T) {
+	if r := statusError("op", status.Error(codes.NotFound, "x"), nil).Reason(); r != "" {
+		t.Fatalf("Reason() without trailer = %q", r)
+	}
+	if r := statusError("op", status.Error(codes.NotFound, "x"), metadata.Pairs("other", "v")).Reason(); r != "" {
+		t.Fatalf("Reason() without reason key = %q", r)
+	}
+	if r := configError("c", nil).Reason(); r != "" {
+		t.Fatalf("non-status Reason() = %q", r)
 	}
 }
