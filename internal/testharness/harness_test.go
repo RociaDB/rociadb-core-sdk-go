@@ -224,6 +224,24 @@ func TestMaxInFlight(t *testing.T) {
 	}
 }
 
+// A call that takes a scripted failure is never held: it fails at once while
+// every other call of the method stays parked. The batch tests rely on this,
+// and without it they would hang instead of failing.
+func TestScriptedFailureIsNotHeld(t *testing.T) {
+	s := NewServer(t)
+	docs := pb.NewDocumentServiceClient(conn(t, s))
+	defer s.Hold(getDoc)()
+	s.FailNext(getDoc, 1, codes.Internal, "boom")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	start := time.Now()
+	_, err := docs.GetDoc(ctx, &pb.GetDocRequest{})
+	wantCode(t, err, codes.Internal)
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("the failing call took %v: it was held", d)
+	}
+}
+
 func TestHoldHonoursDeadline(t *testing.T) {
 	s := NewServer(t)
 	docs := pb.NewDocumentServiceClient(conn(t, s))

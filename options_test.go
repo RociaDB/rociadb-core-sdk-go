@@ -245,7 +245,11 @@ func TestConnectionLabelDropsWhatMayBeACredential(t *testing.T) {
 		{"http://user:pw@h:1/a/path?token=x#f", "http://h:1/a/path"},
 		{"passthrough:///user:pw@127.0.0.1:1", "passthrough:///127.0.0.1:1"},
 		{"dns://u:p@resolver/h:1", "dns://resolver/h:1"},
-		{"u:p@h:1/a@b", "h:1/b"},
+		{"u:p@h:1/a@b", "b"},
+		{"http://alice:pa?ss@db:443", "http://db:443"},
+		{"http://alice:pa#ss@db:443/x", "http://db:443/x"},
+		{"http://alice:pa/ss@db:443", "http://db:443"},
+		{"dns:///alice:p?w/x@h:1?q#f", "dns:///h:1"},
 		{"unix:///tmp/rocia.sock", "unix:///tmp/rocia.sock"},
 	} {
 		if got := connectionLabel(c.in); got != c.want {

@@ -622,7 +622,11 @@ func TestAddEdgesAbandonsTheBatchAfterAFailure(t *testing.T) {
 	release := s.Hold(addEdgeM)
 	defer release()
 	s.FailNext(addEdgeM, 1, codes.Internal, "boom")
-	wantCode(t, c.AddEdges(context.Background(), graphTenant, graphName, edges), codes.Internal)
+	// The held calls end only when the batch cancels them; the deadline turns a
+	// regression into a failure instead of a hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	wantCode(t, c.AddEdges(ctx, graphTenant, graphName, edges), codes.Internal)
 	if n := s.CallCount(addEdgeM); n > batchCap {
 		t.Fatalf("%d edges were attempted, the bound is %d", n, batchCap)
 	}
@@ -658,7 +662,9 @@ func TestPutNodesReturnsTheFirstError(t *testing.T) {
 	for i := range nodes {
 		nodes[i] = rociadb.NodeInput{NodeID: fmt.Sprintf("n:%02d", i), Value: i}
 	}
-	wantCode(t, c.PutNodes(context.Background(), graphTenant, graphName, nodes), codes.PermissionDenied)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	wantCode(t, c.PutNodes(ctx, graphTenant, graphName, nodes), codes.PermissionDenied)
 	if n := s.CallCount(putNodeM); n > batchCap {
 		t.Fatalf("%d nodes were attempted, the bound is %d", n, batchCap)
 	}

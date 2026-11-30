@@ -82,7 +82,8 @@ func newConfig(opts []Option) *config {
 // 80 or 443 respectively.
 //
 // With [NewWithConn] the host is not dialed or validated; it only labels
-// the client in [Client.String].
+// the client in [Client.String], with any user information, query and
+// fragment removed.
 func WithHost(host string) Option {
 	return func(c *config) { c.host, c.hostSet = host, true }
 }
