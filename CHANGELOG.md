@@ -5,6 +5,16 @@ All notable changes to this module are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 2.0.1 — 2026-11-30
+
+### Fixed
+
+- `NewWithConn` no longer shows part of a password in the client's label —
+  `String()` and the debug line — when the `WithHost` label carries user
+  information whose password contains an unencoded `?`, `#` or `/`. The label
+  now drops everything up to the last `@` before it cuts the query and the
+  fragment. `New` was not affected: it refuses a host with user information.
+
 ## 2.0.0 — 2026-11-30
 
 The first release of the Go client, at the 2.0 feature set: every one of the

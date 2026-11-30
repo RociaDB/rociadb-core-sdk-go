@@ -172,26 +172,27 @@ func NewWithConn(ctx context.Context, conn *grpc.ClientConn, opts ...Option) (*C
 }
 
 // connectionLabel is target with anything that may hold a credential
-// removed: a query string, a fragment, and user information, which it
-// takes to be everything up to the last "@" of any "/"-separated segment
-// after the scheme (a gRPC target may carry it in its authority or in its
-// endpoint). It is only a label, so a "@" that belonged to a path costs
-// part of that path, never a secret.
+// removed: user information first, then a query string and a fragment. User
+// information is taken to be everything up to the last "@" after the scheme
+// and its leading slashes (a gRPC target may carry it in its authority or in
+// its endpoint), and it is removed before the query is cut, because an
+// unencoded password may itself contain "?", "#" or "/". It is only a label,
+// so a "@" that belonged to a path or a query costs part of the label, never
+// a secret.
 func connectionLabel(target string) string {
-	if i := strings.IndexAny(target, "?#"); i >= 0 {
-		target = target[:i]
-	}
 	scheme, rest := "", target
 	if i := strings.Index(target, "://"); i >= 0 {
 		scheme, rest = target[:i+len("://")], target[i+len("://"):]
 	}
-	segments := strings.Split(rest, "/")
-	for i, seg := range segments {
-		if at := strings.LastIndexByte(seg, '@'); at >= 0 {
-			segments[i] = seg[at+1:]
-		}
+	body := strings.TrimLeft(rest, "/")
+	slashes := rest[:len(rest)-len(body)]
+	if at := strings.LastIndexByte(body, '@'); at >= 0 {
+		body = body[at+1:]
 	}
-	return scheme + strings.Join(segments, "/")
+	if i := strings.IndexAny(body, "?#"); i >= 0 {
+		body = body[:i]
+	}
+	return scheme + slashes + body
 }
 
 // waitReady connects conn and waits until it is ready. It fails as soon as
