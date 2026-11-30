@@ -1,0 +1,12 @@
+# Build and test output
+*.test
+*.out
+coverage.*
+/dist/
+
+# Local environment
+.env
+.env.*
+.idea/
+.vscode/
+.DS_Store

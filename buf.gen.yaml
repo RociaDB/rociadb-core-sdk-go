@@ -1,0 +1,12 @@
+version: v2
+plugins:
+  - local: protoc-gen-go
+    out: internal/pb
+    opt:
+      - module=github.com/RociaDB/rociadb-core-sdk-go/v2/internal/pb
+      - Mrocia/v1/rocia.proto=github.com/RociaDB/rociadb-core-sdk-go/v2/internal/pb;pb
+  - local: protoc-gen-go-grpc
+    out: internal/pb
+    opt:
+      - module=github.com/RociaDB/rociadb-core-sdk-go/v2/internal/pb
+      - Mrocia/v1/rocia.proto=github.com/RociaDB/rociadb-core-sdk-go/v2/internal/pb;pb
